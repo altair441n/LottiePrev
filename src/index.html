@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lottie 预览</title>
+  <link rel="stylesheet" href="style/style.css">
+</head>
+<body>
+<div class="app-container">
+  <header class="app-header">
+    <h1>Lottie 预览</h1>
+    <div class="header-actions">
+      <button id="openFileBtn" class="btn primary">打开文件</button>
+      <button id="openUrlBtn" class="btn">网络加载</button>
+    </div>
+  </header>
+
+  <div class="main-content">
+    <!-- URL输入对话框 -->
+    <div id="urlInputModal" class="modal">
+      <div class="modal-content">
+        <h3>输入Lottie URL</h3>
+        <div class="url-input-wrapper">
+          <input type="text" id="lottieUrlInput" placeholder="https://example.com/animation.json" class="url-input">
+        </div>
+        <div class="modal-buttons">
+          <button id="loadUrlBtn" class="btn primary">加载</button>
+          <button id="cancelUrlBtn" class="btn">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar">
+      <div class="control-panel panel">
+        <h3>动画控制</h3>
+        <div class="control-item speed-control">
+          <label for="speedRange">速度</label>
+          <div class="speed-slider-container">
+            <input type="range" id="speedRange" min="0.1" max="3" step="0.1" value="1">
+            <span id="speedValue">1x</span>
+          </div>
+        </div>
+
+        <div class="control-item">
+          <label>循环播放</label>
+          <div class="toggle-switch">
+            <input type="checkbox" id="loopToggle" checked>
+            <label for="loopToggle"></label>
+          </div>
+        </div>
+
+        <div class="control-item">
+          <label>自动播放</label>
+          <div class="toggle-switch">
+            <input type="checkbox" id="autoplayToggle" checked>
+            <label for="autoplayToggle"></label>
+          </div>
+        </div>
+
+        <div class="control-item">
+          <label for="bgColorPicker">背景颜色</label>
+          <input type="color" id="bgColorPicker" value="#ffffff" style="display: none;">
+          <div class="color-presets">
+            <button class="color-preset" data-color="#FFFFFF" style="background-color: #FFFFFF; border: 1px solid #ccc;" title="白色"></button>
+            <button class="color-preset" data-color="#000000" style="background-color: #000000;" title="黑色"></button>
+            <button class="color-preset" data-color="#808080" style="background-color: #808080;" title="灰色"></button>
+            <button class="color-preset" data-color="#FFE066" style="background-color: #FFE066; border: 1px solid #ccc;" title="黄色"></button>
+            <button class="color-preset" data-color="#E3352F" style="background-color: #E3352F;" title="红色"></button>
+            <button class="color-preset" data-color="#3CC172" style="background-color: #3CC172;" title="绿色"></button>
+            <button class="color-preset" data-color="#3490DC" style="background-color: #3490DC;" title="蓝色"></button>
+            <button id="customColorBtn" class="color-preset custom-color" title="自定义"></button>
+          </div>
+        </div>
+
+        <div class="playback-controls">
+          <button id="playPauseBtn" class="btn btn primary">暂停</button>
+          <button id="stopBtn" class="btn btn-danger">停止</button>
+        </div>
+      </div>
+
+      <div class="file-info panel">
+        <h3>文件信息</h3>
+        <div id="fileInfoContent">
+          <p class="empty-state">未加载文件</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="preview-area">
+      <div id="lottieContainer" class="lottie-container">
+        <div class="empty-state">
+          <p>拖放 Lottie JSON 文件到此处或点击"打开文件"按钮</p>
+        </div>
+      </div>
+
+      <div class="animation-progress">
+        <div class="progress-container">
+          <input type="range" id="frameSlider" min="0" max="100" value="0">
+          <div class="progress-info">
+            <span id="currentFrame">0</span> / <span id="totalFrames">100</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="exportMenu" class="export-menu">
+    <div class="export-item" data-format="svg">
+      <div class="export-icon">SVG</div>
+      <div class="export-label">导出为 SVG</div>
+    </div>
+    <div class="export-item" data-format="gif">
+      <div class="export-icon">GIF</div>
+      <div class="export-label">导出为 GIF</div>
+    </div>
+    <div class="export-item" data-format="mp4">
+      <div class="export-icon">MP4</div>
+      <div class="export-label">导出为 MP4</div>
+    </div>
+  </div>
+</div>
+
+<!-- 导入 LottieWeb 库 -->
+<script src="script/lottie-min.js"></script>
+<script src="script/main.js"></script>
+</body>
+</html> 

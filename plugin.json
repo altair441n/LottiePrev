@@ -1,0 +1,32 @@
+{
+  "main": "src/index.html",
+  "logo": "src/logo.png",
+  "preload": "src/preload.js",
+  "pluginSetting": {
+    "single": false
+  },
+  "features": [
+    {
+      "code": "lottie_preview",
+      "explain": "Lottie 预览",
+      "cmds": [
+        "LottiePreview",
+        "Lottie 预览"
+      ]
+    },
+    {
+      "code": "lottie_preview_file",
+      "explain": "Lottie 预览",
+      "cmds": [
+        {
+          "type": "files",
+          "label": "Lottie 预览",
+          "fileType": "file",
+          "match": "/\\.json$/i",
+          "minLength": 1,
+          "maxLength": 1
+        }
+      ]
+    }
+  ]
+}
