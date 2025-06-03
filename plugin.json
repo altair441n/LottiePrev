@@ -10,7 +10,7 @@
       "code": "lottie_preview",
       "explain": "Lottie 预览",
       "cmds": [
-        "LottiePreview",
+        "LottiePrev",
         "Lottie 预览"
       ]
     },
