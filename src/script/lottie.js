@@ -184,103 +184,11 @@ function updateLottieSettings(settings) {
   return { success: true, settings: currentSettings };
 }
 
-/**
- * 将Lottie保存为SVG动画
- * @param {string} savePath 保存路径
- * @returns {Object} 保存结果
- */
-function saveLottieAsSvg(savePath) {
-  if (!currentLottieData) {
-    return { success: false, message: '没有加载Lottie文件' };
-  }
-  
-  if (!savePath) {
-    return { success: false, message: '保存路径无效' };
-  }
-  
-  try {
-    // 这里需要调用适当的库进行SVG导出
-    // 实际实现时可以使用lottie-node等库
-    
-    return {
-      success: true,
-      message: '保存为SVG成功',
-      path: savePath
-    };
-  } catch (error) {
-    console.error('保存SVG失败:', error);
-    return { success: false, message: `保存失败: ${error.message}` };
-  }
-}
-
-/**
- * 将Lottie保存为GIF动画
- * @param {string} savePath 保存路径
- * @param {Object} options 导出选项
- * @returns {Object} 保存结果
- */
-function saveLottieAsGif(savePath, options = {}) {
-  if (!currentLottieData) {
-    return { success: false, message: '没有加载Lottie文件' };
-  }
-  
-  if (!savePath) {
-    return { success: false, message: '保存路径无效' };
-  }
-  
-  try {
-    // 这里需要实现GIF导出
-    // 可以使用第三方工具或库
-    
-    return {
-      success: true,
-      message: '保存为GIF成功',
-      path: savePath
-    };
-  } catch (error) {
-    console.error('保存GIF失败:', error);
-    return { success: false, message: `保存失败: ${error.message}` };
-  }
-}
-
-/**
- * 将Lottie保存为MP4视频
- * @param {string} savePath 保存路径
- * @param {Object} options 导出选项
- * @returns {Object} 保存结果
- */
-function saveLottieAsMp4(savePath, options = {}) {
-  if (!currentLottieData) {
-    return { success: false, message: '没有加载Lottie文件' };
-  }
-  
-  if (!savePath) {
-    return { success: false, message: '保存路径无效' };
-  }
-  
-  try {
-    // 这里需要实现MP4导出
-    // 可以使用FFmpeg
-    
-    return {
-      success: true,
-      message: '保存为MP4成功',
-      path: savePath
-    };
-  } catch (error) {
-    console.error('保存MP4失败:', error);
-    return { success: false, message: `保存失败: ${error.message}` };
-  }
-}
-
 // 导出模块
 module.exports = {
   loadLottieFile,
   loadLottieFromUrl,
   previewLottie,
-  saveLottieAsSvg,
-  saveLottieAsGif,
-  saveLottieAsMp4,
   getLottieInfo,
   updateLottieSettings
 }; 

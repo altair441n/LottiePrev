@@ -27,6 +27,17 @@
           "maxLength": 1
         }
       ]
+    },
+    {
+      "code": "lottie_preview_link",
+      "explain": "Lottie 预览",
+      "cmds": [
+        {
+          "type": "regex",
+          "label": "Lottie 预览",
+          "match": "/^https?:\\/\\/.+\\.json$/i"
+        }
+      ]
     }
   ]
 }

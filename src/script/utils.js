@@ -120,11 +120,24 @@ function getTempDir() {
   }
 }
 
+/**
+ * 打开文件选择对话框，选择Lottie JSON文件
+ * @returns {string|null} 选择的文件路径，如果取消则返回null
+ */
+function openFileDialog() {
+  const files = utools.showOpenDialog({
+    filters: [{ name: 'Lottie JSON', extensions: ['json'] }],
+    properties: ['openFile']
+  });
+  return files ? files[0] : null;
+}
+
 // 导出所有函数
 module.exports = {
   initDarkMode,
   showLoading,
   removeLoading,
   showError,
-  showToast
+  showToast,
+  openFileDialog
 };

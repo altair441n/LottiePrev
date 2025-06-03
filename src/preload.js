@@ -14,49 +14,12 @@ window.services = {
   removeLoading: utils.removeLoading,
   showError: utils.showError,
   showToast: utils.showToast,
+  openFileDialog: utils.openFileDialog,
 
   // Lottie 相关函数
   loadLottieFile: lottie.loadLottieFile,
   loadLottieFromUrl: lottie.loadLottieFromUrl,
   previewLottie: lottie.previewLottie,
-  saveLottieAsSvg: lottie.saveLottieAsSvg,
-  saveLottieAsGif: lottie.saveLottieAsGif,
-  saveLottieAsMp4: lottie.saveLottieAsMp4,
   getLottieInfo: lottie.getLottieInfo,
   updateLottieSettings: lottie.updateLottieSettings,
-  
-  // 文件操作相关
-  readFile: (filePath) => {
-    try {
-      return fs.readFileSync(filePath, 'utf8');
-    } catch (error) {
-      console.error('读取文件失败:', error);
-      return null;
-    }
-  },
-  
-  saveFile: (filePath, content) => {
-    try {
-      fs.writeFileSync(filePath, content);
-      return true;
-    } catch (error) {
-      console.error('保存文件失败:', error);
-      return false;
-    }
-  },
-  
-  openFileDialog: () => {
-    const files = utools.showOpenDialog({
-      filters: [{ name: 'Lottie JSON', extensions: ['json'] }],
-      properties: ['openFile']
-    });
-    return files ? files[0] : null;
-  },
-  
-  showSaveDialog: (defaultPath) => {
-    return utools.showSaveDialog({
-      title: '保存文件',
-      defaultPath: defaultPath || utools.getPath('downloads')
-    });
-  }
 };

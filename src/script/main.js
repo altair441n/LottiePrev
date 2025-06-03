@@ -703,6 +703,14 @@ function bindEvents() {
       } else {
         services.showError('请选择有效的 Lottie JSON 文件');
       }
+    } else if (code === 'lottie_preview_link' && type === 'regex') {
+      if (payload && typeof payload === 'string' && payload.match(/^https?:\/\/.+\.json$/i)) {
+        // 对于网络链接，直接填充URL输入框并加载
+        lottieUrlInput.value = payload;
+        handleLoadUrl();
+      } else {
+        services.showError('请提供有效的 Lottie JSON 链接');
+      }
     }
   });
 }
