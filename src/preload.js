@@ -1,25 +1,32 @@
-// 导入相关模块
-const fs = require('fs');
-const path = require('path');
-
-// 获取工具集合
 const utils = require('./script/utils.js');
 const lottie = require('./script/lottie.js');
 
-// 在 uTools 环境中，直接将 API 附加到 window 对象
 window.services = {
-  // 工具函数
   initDarkMode: utils.initDarkMode,
+  teardownDarkMode: utils.teardownDarkMode,
+  applyDarkMode: utils.applyDarkMode,
   showLoading: utils.showLoading,
   removeLoading: utils.removeLoading,
   showError: utils.showError,
   showToast: utils.showToast,
+  formatLoadError: utils.formatLoadError,
   openFileDialog: utils.openFileDialog,
+  loadSettings: utils.loadSettings,
+  saveSettings: utils.saveSettings,
+  getRecentFiles: utils.getRecentFiles,
+  addRecentFile: utils.addRecentFile,
+  addRecentUrl: utils.addRecentUrl,
+  removeRecentFile: utils.removeRecentFile,
+  removeRecentItem: utils.removeRecentItem,
+  clearRecentFiles: utils.clearRecentFiles,
+  clearMissingRecentFiles: utils.clearMissingRecentFiles,
+  fileExists: utils.fileExists,
+  recentItemExists: utils.recentItemExists,
+  formatOpenedAt: utils.formatOpenedAt,
+  copyText: utils.copyText,
+  showInFolder: utils.showInFolder,
 
-  // Lottie 相关函数
   loadLottieFile: lottie.loadLottieFile,
   loadLottieFromUrl: lottie.loadLottieFromUrl,
-  previewLottie: lottie.previewLottie,
-  getLottieInfo: lottie.getLottieInfo,
-  updateLottieSettings: lottie.updateLottieSettings,
+  getLottieInfo: lottie.getLottieInfo
 };

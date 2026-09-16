@@ -1,24 +1,37 @@
-// 全局 services 变量
 let services;
 
-// 全局变量
 let lottieAnimation = null;
 let animationData = null;
-let isPlaying = true;
+let isPlaying = false;
 let hasCompleted = false;
+let isBusy = false;
+let loadSeq = 0;
+let pendingPluginEnter = null;
+let pluginReady = false;
+let sliderWasPlaying = false;
+let currentSource = { type: null, path: null, url: null, name: null };
+
 let currentSettings = {
   loop: true,
   autoplay: true,
   speed: 1,
-  backgroundColor: '#FFFFFF'
+  backgroundColor: 'transparent'
 };
 
-// DOM 元素
 const lottieContainer = document.getElementById('lottieContainer');
 const fileInfoContent = document.getElementById('fileInfoContent');
+const mainContent = document.getElementById('mainContent');
+const recentPage = document.getElementById('recentPage');
+const recentBtn = document.getElementById('recentBtn');
+const recentBackBtn = document.getElementById('recentBackBtn');
+const recentListEl = document.getElementById('recentList');
+const clearRecentBtn = document.getElementById('clearRecentBtn');
+const clearMissingRecentBtn = document.getElementById('clearMissingRecentBtn');
 const frameSlider = document.getElementById('frameSlider');
 const currentFrameEl = document.getElementById('currentFrame');
 const totalFramesEl = document.getElementById('totalFrames');
+const currentTimeEl = document.getElementById('currentTime');
+const totalTimeEl = document.getElementById('totalTime');
 const openFileBtn = document.getElementById('openFileBtn');
 const openUrlBtn = document.getElementById('openUrlBtn');
 const urlInputModal = document.getElementById('urlInputModal');
@@ -32,84 +45,191 @@ const autoplayToggle = document.getElementById('autoplayToggle');
 const bgColorPicker = document.getElementById('bgColorPicker');
 const playPauseBtn = document.getElementById('playPauseBtn');
 const stopBtn = document.getElementById('stopBtn');
+const shortcutHint = document.getElementById('shortcutHint');
 
-// 页面加载完成后初始化
-document.addEventListener('DOMContentLoaded', init);
-
-// 初始化页面
-function init() {
-  // 获取 services 对象
-  services = window.services;
-
-  // 初始化深色模式
-  services.initDarkMode();
-
-  // 初始化UI控件状态与设置同步
-  syncUIWithSettings();
-
-  // 渲染速度标记
-  renderSpeedMarks();
-
-  // 设置事件监听器
-  setupEventListeners();
-
-  // 设置拖放区域
-  setupDropZone();
-
-  // 确保自定义按钮初始状态为彩虹色
-  resetCustomColorButton();
-
-  // 设置插件相关事件监听和处理从入口传入的文件
-  bindEvents();
+function isJsonPath(nameOrPath) {
+  return typeof nameOrPath === 'string' && /\.json$/i.test(nameOrPath);
 }
 
-// 设置事件监听器
-function setupEventListeners() {
-  // 文件打开按钮
-  openFileBtn.addEventListener('click', handleOpenFile);
+function isMacPlatform() {
+  if (typeof utools !== 'undefined' && typeof utools.isMacOS === 'function') {
+    return utools.isMacOS();
+  }
+  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+}
 
-  // 网络加载按钮
+function updateShortcutHint() {
+  if (!shortcutHint) return;
+  const jumpMod = isMacPlatform() ? 'Cmd' : 'Ctrl';
+  shortcutHint.textContent = '';
+  const line1 = document.createElement('span');
+  line1.textContent = `空格 播放/暂停，← / → 逐帧`;
+  const line2 = document.createElement('span');
+  line2.textContent = `${jumpMod} + ← / → 首末帧`;
+  shortcutHint.appendChild(line1);
+  shortcutHint.appendChild(line2);
+}
+
+function isTransparentBg(color) {
+  return !color || color === 'transparent' || color === 'checkerboard';
+}
+
+// 空态提示：透明/浅色用深字；深色与彩色用白字（按亮度）
+function shouldUseLightEmptyHint(color) {
+  if (isTransparentBg(color)) return false;
+  const raw = String(color || '').trim().replace(/^#/, '');
+  let hex = raw;
+  if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+    hex = hex.split('').map((ch) => ch + ch).join('');
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(hex)) return true;
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luma < 0.65;
+}
+
+function persistSettings() {
+  services.saveSettings(currentSettings);
+}
+
+function setBusy(busy) {
+  isBusy = !!busy;
+  openFileBtn.disabled = isBusy;
+  openUrlBtn.disabled = isBusy;
+  loadUrlBtn.disabled = isBusy;
+  if (recentBtn) recentBtn.disabled = isBusy;
+}
+
+function setPlaybackEnabled(enabled) {
+  playPauseBtn.disabled = !enabled;
+  stopBtn.disabled = !enabled;
+  frameSlider.disabled = !enabled;
+}
+
+function destroyCurrentAnimation() {
+  if (!lottieAnimation) return;
+  try {
+    lottieAnimation.stop();
+    lottieAnimation.destroy();
+  } catch (e) {
+    console.error('清理动画失败:', e);
+  }
+  lottieAnimation = null;
+  isPlaying = false;
+  hasCompleted = false;
+}
+
+function beginLoad(message) {
+  const seq = ++loadSeq;
+  destroyCurrentAnimation();
+  setPlaybackEnabled(false);
+  setBusy(true);
+  services.showLoading(message);
+  return seq;
+}
+
+function finishLoad(seq) {
+  if (seq !== loadSeq) return false;
+  setBusy(false);
+  services.removeLoading();
+  return true;
+}
+
+function scheduleAfterLoad(seq, autoplay) {
+  // 容器清空后再挂载，与上一次 SVG 错开同一帧
+  setTimeout(() => {
+    if (seq !== loadSeq) return;
+    if (lottieContainer) lottieContainer.innerHTML = '';
+    createLottieAnimation(false);
+    if (!lottieAnimation || seq !== loadSeq) return;
+
+    lottieAnimation.goToAndStop(0, true);
+    if (autoplay) {
+      setTimeout(() => {
+        if (seq !== loadSeq || !lottieAnimation) return;
+        lottieAnimation.play();
+        isPlaying = true;
+        updatePlayPauseButtonState();
+      }, 100);
+    }
+  }, 50);
+}
+
+function warnMissingAssets(missing) {
+  if (!missing || !missing.length) return;
+  const preview = missing.slice(0, 3).join('、');
+  const more = missing.length > 3 ? ` 等 ${missing.length} 个` : '';
+  services.showToast(`缺少外部图片: ${preview}${more}`);
+}
+
+document.addEventListener('DOMContentLoaded', init);
+
+function init() {
+  services = window.services;
+  services.initDarkMode();
+  currentSettings = services.loadSettings();
+  syncUIWithSettings();
+  setPlaybackEnabled(false);
+  updateShortcutHint();
+  setupEventListeners();
+  setupDropZone();
+  renderRecentFiles();
+  pluginReady = true;
+  if (pendingPluginEnter) {
+    const enter = pendingPluginEnter;
+    pendingPluginEnter = null;
+    handlePluginEnter(enter);
+  }
+}
+
+function setupEventListeners() {
+  openFileBtn.addEventListener('click', handleOpenFile);
   openUrlBtn.addEventListener('click', showUrlInputModal);
   loadUrlBtn.addEventListener('click', handleLoadUrl);
   cancelUrlBtn.addEventListener('click', hideUrlInputModal);
+  urlInputModal.addEventListener('click', (e) => {
+    if (e.target === urlInputModal) hideUrlInputModal();
+  });
 
-  // 播放控制
-  frameSlider.addEventListener('input', handleSliderChange);
+  lottieUrlInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && urlInputModal.classList.contains('active')) {
+      e.preventDefault();
+      handleLoadUrl();
+    }
+  });
+
+  frameSlider.addEventListener('pointerdown', handleSliderPointerDown);
+  frameSlider.addEventListener('input', handleSliderInput);
+  frameSlider.addEventListener('pointerup', handleSliderPointerUp);
+  frameSlider.addEventListener('pointercancel', handleSliderPointerUp);
   playPauseBtn.addEventListener('click', togglePlayPause);
   stopBtn.addEventListener('click', stopAnimation);
 
-  // 动画设置
   speedRange.addEventListener('input', updateSpeed);
+  speedRange.addEventListener('change', () => {
+    speedValue.textContent = `${parseFloat(speedRange.value).toFixed(1)}x`;
+    persistSettings();
+  });
   loopToggle.addEventListener('change', updateLoop);
   autoplayToggle.addEventListener('change', updateAutoplay);
-  bgColorPicker.addEventListener('input', updateBackgroundColorFromPicker);
+  if (bgColorPicker) {
+    bgColorPicker.addEventListener('input', updateBackgroundColorFromPicker);
+  }
 
-  // 预设颜色事件监听
-  const colorPresets = document.querySelectorAll('.color-preset:not(#customColorBtn)');
-  colorPresets.forEach(preset => {
+  document.querySelectorAll('.color-preset[data-color]').forEach((preset) => {
     preset.addEventListener('click', () => {
-      const color = preset.getAttribute('data-color');
-      setPresetBackgroundColor(color);
+      setPresetBackgroundColor(preset.getAttribute('data-color'));
     });
   });
 
-  // 自定义颜色按钮
-  const customColorBtn = document.getElementById('customColorBtn');
-  if (customColorBtn) {
-    customColorBtn.addEventListener('click', () => {
-      bgColorPicker.click();
-    });
-  }
+  // 自定义色：透明 color input 叠在色块上，打开系统取色器
 
-  // speedRange 拖动吸附
   speedRange.addEventListener('input', function () {
     let val = parseFloat(speedRange.value);
-    // 吸附到0.5的倍数
-    const snapVals = [];
-    for (let v = 0.5; v <= 3.0; v += 0.5) snapVals.push(v);
-    for (const snap of snapVals) {
+    for (let snap = 0.5; snap <= 3.0; snap += 0.5) {
       if (Math.abs(val - snap) < 0.08) {
-        val = snap;
         speedRange.value = snap.toFixed(1);
         break;
       }
@@ -117,49 +237,149 @@ function setupEventListeners() {
     speedValue.textContent = `${parseFloat(speedRange.value).toFixed(1)}x`;
   });
 
-  // 保证 speedValue 始终一位小数
-  speedRange.addEventListener('change', function () {
-    speedValue.textContent = `${parseFloat(speedRange.value).toFixed(1)}x`;
-  });
+  if (clearRecentBtn) {
+    clearRecentBtn.addEventListener('click', () => {
+      services.clearRecentFiles();
+      renderRecentFiles();
+      services.showToast('已清空最近打开');
+    });
+  }
+
+  if (clearMissingRecentBtn) {
+    clearMissingRecentBtn.addEventListener('click', () => {
+      const result = services.clearMissingRecentFiles();
+      renderRecentFiles();
+      if (result.removed > 0) {
+        services.showToast(`已清除 ${result.removed} 个失效文件`);
+      } else {
+        services.showToast('没有失效文件');
+      }
+    });
+  }
+
+  if (recentBtn) {
+    recentBtn.addEventListener('click', showRecentPage);
+  }
+  if (recentBackBtn) {
+    recentBackBtn.addEventListener('click', hideRecentPage);
+  }
+
+  document.addEventListener('keydown', handleKeyboardShortcut);
 }
 
-// 处理滑块改变事件
-function handleSliderChange() {
+function showRecentPage() {
+  if (isBusy) return;
+  hideUrlInputModal();
+  renderRecentFiles();
+  if (recentPage) recentPage.hidden = false;
+}
+
+function hideRecentPage() {
+  if (recentPage) recentPage.hidden = true;
+}
+
+function handleKeyboardShortcut(e) {
+  if (recentPage && !recentPage.hidden) {
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      hideRecentPage();
+    }
+    return;
+  }
+  if (urlInputModal.classList.contains('active')) return;
+  const tag = (e.target && e.target.tagName) || '';
+  // 文本输入框保留系统按键；range/checkbox 上的空格与方向键走预览快捷键
+  if (tag === 'TEXTAREA' || e.target.isContentEditable) return;
+  if (tag === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!lottieAnimation || isBusy) return;
+    togglePlayPause();
+    return;
+  }
+  if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    if (!lottieAnimation || isBusy) return;
+    if (e.metaKey || e.ctrlKey) goToFrameEdge('start');
+    else stepFrame(-1);
+    return;
+  }
+  if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    if (!lottieAnimation || isBusy) return;
+    if (e.metaKey || e.ctrlKey) goToFrameEdge('end');
+    else stepFrame(1);
+  }
+}
+
+function getFrameRate() {
+  if (animationData && animationData.fr) return Number(animationData.fr) || 0;
+  return 0;
+}
+
+function frameToTimeLabel(frame) {
+  const fr = getFrameRate();
+  if (!fr) return '0.00s';
+  return formatDuration(frame / fr);
+}
+
+function goToFrameEdge(edge) {
   if (!lottieAnimation) return;
-  
-  // 获取滑块当前值作为目标帧
-  const targetFrame = parseInt(frameSlider.value);
-  
-  // 如果动画在播放，先暂停
-  const wasPlaying = isPlaying;
-  if (wasPlaying) {
+  if (isPlaying) {
     lottieAnimation.pause();
+    isPlaying = false;
+    updatePlayPauseButtonState();
   }
-  
-  // 设置动画到指定帧
-  lottieAnimation.goToAndStop(targetFrame, true);
-  
-  // 更新当前帧显示
-  currentFrameEl.textContent = targetFrame;
-  
-  // 如果之前是播放状态且用户松开滑块，则继续播放
-  if (wasPlaying) {
-    // 添加mouseup事件来检测用户是否松开滑块
-    const resumePlayback = function() {
-      lottieAnimation.play();
-      isPlaying = true;
-      updatePlayPauseButtonState();
-      // 移除事件监听器
-      frameSlider.removeEventListener('mouseup', resumePlayback);
-      document.removeEventListener('mouseup', resumePlayback);
-    };
-    
-    frameSlider.addEventListener('mouseup', resumePlayback);
-    document.addEventListener('mouseup', resumePlayback);
+  const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
+  const target = edge === 'end' ? max : 0;
+  lottieAnimation.goToAndStop(target, true);
+  hasCompleted = edge === 'end';
+  updateFrameInfo();
+}
+
+function stepFrame(delta) {
+  if (!lottieAnimation) return;
+  if (isPlaying) {
+    lottieAnimation.pause();
+    isPlaying = false;
+    updatePlayPauseButtonState();
+  }
+  const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
+  const current = Math.round(lottieAnimation.currentFrame || 0);
+  const next = Math.max(0, Math.min(max, current + delta));
+  lottieAnimation.goToAndStop(next, true);
+  hasCompleted = next >= max;
+  updateFrameInfo();
+}
+
+function handleSliderPointerDown() {
+  if (!lottieAnimation) return;
+  sliderWasPlaying = isPlaying;
+  if (sliderWasPlaying) {
+    lottieAnimation.pause();
+    isPlaying = false;
+    updatePlayPauseButtonState();
   }
 }
 
-// 设置拖放区域
+function handleSliderInput() {
+  if (!lottieAnimation) return;
+  const targetFrame = parseInt(frameSlider.value, 10);
+  lottieAnimation.goToAndStop(targetFrame, true);
+  currentFrameEl.textContent = String(targetFrame);
+}
+
+function handleSliderPointerUp() {
+  if (!lottieAnimation) return;
+  if (sliderWasPlaying) {
+    lottieAnimation.play();
+    isPlaying = true;
+    updatePlayPauseButtonState();
+  }
+  sliderWasPlaying = false;
+}
+
 function setupDropZone() {
   lottieContainer.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -173,10 +393,11 @@ function setupDropZone() {
   lottieContainer.addEventListener('drop', (e) => {
     e.preventDefault();
     lottieContainer.classList.remove('drag-over');
+    if (isBusy) return;
 
     if (e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
-      if (file.name.endsWith('.json')) {
+      if (isJsonPath(file.name)) {
         loadLottieFile(file.path);
       } else {
         services.showError('请选择有效的 Lottie JSON 文件');
@@ -185,206 +406,148 @@ function setupDropZone() {
   });
 }
 
-// 处理打开文件操作
 function handleOpenFile() {
+  if (isBusy) return;
   const filePath = services.openFileDialog();
-  if (filePath) {
-    loadLottieFile(filePath);
-  }
+  if (filePath) loadLottieFile(filePath);
 }
 
-// 显示URL输入对话框
 function showUrlInputModal() {
+  if (isBusy) return;
   urlInputModal.classList.add('active');
   lottieUrlInput.focus();
-
-  // 添加按Enter键加载的功能
-  lottieUrlInput.addEventListener('keypress', function (e) {
-    if (e.key === 'Enter') {
-      handleLoadUrl();
-    }
-  });
 }
 
-// 隐藏URL输入对话框
 function hideUrlInputModal() {
   urlInputModal.classList.remove('active');
   lottieUrlInput.value = '';
 }
 
-// 处理URL加载
-function handleLoadUrl() {
+function handleLoadUrl(options = {}) {
+  if (isBusy && !options.force) return;
+
   const url = lottieUrlInput.value.trim();
   if (!url) {
-    services.showError('请输入有效的URL');
+    services.showError('请输入有效的 URL');
     return;
   }
 
-  // 先确保停止和清理任何现有的动画
-  if (lottieAnimation) {
-    // 停止所有正在进行的动画操作
-    lottieAnimation.stop();
-    // 销毁动画实例
-    lottieAnimation.destroy();
-    lottieAnimation = null;
-    // 重置状态
-    isPlaying = false;
-    hasCompleted = false;
-  }
-
-  services.showLoading('加载网络Lottie文件...');
-
-  // 验证URL格式
   try {
     new URL(url);
   } catch (e) {
-    services.showError('无效的URL格式');
-    services.removeLoading();
+    services.showError('无效的 URL 格式');
     return;
   }
 
-  // 调用服务加载网络Lottie
+  const seq = beginLoad('加载网络 Lottie 文件...');
+  const autoplay = currentSettings.autoplay;
+
   services.loadLottieFromUrl(url)
-    .then(result => {
+    .then((result) => {
+      if (seq !== loadSeq) return;
       if (result.success) {
         animationData = result.data;
-
-        // 显示文件信息
+        currentSource = {
+          type: 'url',
+          path: null,
+          url: result.fileUrl || url,
+          name: result.fileName || 'animation.json'
+        };
+        services.addRecentUrl(currentSource.url, currentSource.name);
+        renderRecentFiles();
         displayFileInfo();
-
-        // 延迟一点时间再创建动画，确保DOM已更新
-        setTimeout(() => {
-          // 确保之前的动画已经被完全清理
-          if (lottieContainer) {
-            lottieContainer.innerHTML = '';
-          }
-          
-          // 创建 Lottie 动画但先不自动播放
-          createLottieAnimation(false);
-          
-          // 确保动画从第一帧开始
-          if (lottieAnimation) {
-            // 先停在第一帧
-            lottieAnimation.goToAndStop(0, true);
-            
-            // 如果设置了自动播放，则延迟一点时间再播放
-            if (currentSettings.autoplay) {
-              setTimeout(() => {
-                if (lottieAnimation) {  // 再次检查以确保动画还存在
-                  lottieAnimation.play();
-                  isPlaying = true;
-                  updatePlayPauseButtonState();
-                }
-              }, 100);
-            }
-          }
-        }, 50);
-
+        warnMissingAssets(result.missingAssets);
+        scheduleAfterLoad(seq, autoplay);
         hideUrlInputModal();
       } else {
-        services.showError(`加载失败: ${result.message}`);
+        services.showError(result.message || '加载失败');
       }
-      services.removeLoading();
     })
-    .catch(error => {
-      services.showError(`加载失败: ${error.message}`);
-      services.removeLoading();
+    .catch((error) => {
+      if (seq !== loadSeq) return;
+      services.showError(error.message || '加载失败');
+    })
+    .finally(() => {
+      finishLoad(seq);
     });
 }
 
-// 加载 Lottie 文件
 function loadLottieFile(filePath) {
-  // 先确保停止和清理任何现有的动画
-  if (lottieAnimation) {
-    // 停止所有正在进行的动画操作
-    lottieAnimation.stop();
-    // 销毁动画实例
-    lottieAnimation.destroy();
-    lottieAnimation = null;
-    // 重置状态
-    isPlaying = false;
-    hasCompleted = false;
-  }
-
-  services.showLoading('加载 Lottie 文件...');
-
-  // 调用 preload.js 中的方法加载文件
+  const seq = beginLoad('加载 Lottie 文件...');
+  const autoplay = currentSettings.autoplay;
   const result = services.loadLottieFile(filePath);
 
   if (result.success) {
     animationData = result.data;
-
-    // 显示文件信息
+    currentSource = {
+      type: 'file',
+      path: result.filePath || filePath,
+      url: null,
+      name: result.fileName
+    };
+    services.addRecentFile(currentSource.path, currentSource.name);
+    renderRecentFiles();
     displayFileInfo();
-
-    // 延迟一点时间再创建动画，确保DOM已更新
-    setTimeout(() => {
-      // 确保之前的动画已经被完全清理
-      if (lottieContainer) {
-        lottieContainer.innerHTML = '';
-      }
-      
-      // 创建 Lottie 动画但先不自动播放
-      createLottieAnimation(false);
-      
-      // 确保动画从第一帧开始
-      if (lottieAnimation) {
-        // 先停在第一帧
-        lottieAnimation.goToAndStop(0, true);
-        
-        // 如果设置了自动播放，则延迟一点时间再播放
-        if (currentSettings.autoplay) {
-          setTimeout(() => {
-            if (lottieAnimation) {  // 再次检查以确保动画还存在
-              lottieAnimation.play();
-              isPlaying = true;
-              updatePlayPauseButtonState();
-            }
-          }, 100);
-        }
-      }
-    }, 50);
+    warnMissingAssets(result.missingAssets);
+    scheduleAfterLoad(seq, autoplay);
   } else {
-    services.showError(`加载失败: ${result.message}`);
+    services.showError(result.message || '加载失败');
+    if (result.message === '文件不存在') {
+      services.removeRecentItem({ type: 'file', path: filePath });
+      renderRecentFiles();
+    }
   }
 
-  services.removeLoading();
+  finishLoad(seq);
 }
 
-// 显示文件信息
-function displayFileInfo() {
-  const info = services.getLottieInfo().info;
+function formatDuration(seconds) {
+  if (!seconds || !isFinite(seconds)) return '0s';
+  if (seconds < 10) return `${seconds.toFixed(2)}s`;
+  return `${seconds.toFixed(1)}s`;
+}
 
-  // 更新总帧数（考虑帧索引从0开始的情况）
+function displayFileInfo() {
+  const infoResult = services.getLottieInfo();
+  if (!infoResult.success) return;
+  const info = infoResult.info;
+
   const totalFrames = info.totalFrames;
   totalFramesEl.textContent = totalFrames;
-  
-  // 重置并配置进度条
   frameSlider.min = 0;
   frameSlider.max = totalFrames;
   resetFrameInfo();
+  if (totalTimeEl) totalTimeEl.textContent = formatDuration(info.durationSec);
 
-  // 构建信息表格
   const table = document.createElement('table');
-
   const rows = [
-    {label: '文件名', value: info.fileName},
-    {label: '尺寸', value: `${info.width} × ${info.height}`},
-    {label: '帧率', value: `${info.frameRate} fps`},
-    {label: '总帧数', value: info.totalFrames},
-    {label: '图层数', value: info.layers},
-    {label: '素材数', value: info.assets},
-    {label: 'Lottie 版本', value: info.version}
+    { label: '文件名', value: info.fileName, title: info.filePath || info.fileUrl || info.fileName },
+    { label: '尺寸', value: `${info.width} × ${info.height}` },
+    { label: '帧率', value: `${info.frameRate} fps` },
+    { label: '总帧数', value: info.totalFrames },
+    { label: '时长', value: formatDuration(info.durationSec) },
+    { label: '图层数', value: info.layers },
+    { label: '素材数', value: info.assets },
+    { label: 'Lottie 版本', value: info.version }
   ];
 
-  rows.forEach(row => {
+  if (info.missingAssets && info.missingAssets.length) {
+    rows.push({
+      label: '缺图',
+      value: `${info.missingAssets.length} 个`,
+      title: info.missingAssets.join('\n')
+    });
+  }
+
+  rows.forEach((row) => {
     const tr = document.createElement('tr');
     const tdLabel = document.createElement('td');
     const tdValue = document.createElement('td');
-
     tdLabel.textContent = row.label;
-    tdValue.textContent = row.value;
-
+    tdValue.textContent = row.value == null ? '' : String(row.value);
+    tdValue.className = 'info-value';
+    const titleText = row.title != null ? String(row.title) : tdValue.textContent;
+    if (titleText) tdValue.title = titleText;
     tr.appendChild(tdLabel);
     tr.appendChild(tdValue);
     table.appendChild(tr);
@@ -392,151 +555,246 @@ function displayFileInfo() {
 
   fileInfoContent.innerHTML = '';
   fileInfoContent.appendChild(table);
+
+  const actions = document.createElement('div');
+  actions.className = 'file-actions';
+
+  if (currentSource.path) {
+    const revealBtn = document.createElement('button');
+    revealBtn.type = 'button';
+    revealBtn.className = 'btn btn-sm';
+    revealBtn.textContent = '打开所在目录';
+    revealBtn.addEventListener('click', () => {
+      if (!services.showInFolder(currentSource.path)) {
+        services.showError('当前环境不支持打开所在目录');
+      }
+    });
+    actions.appendChild(revealBtn);
+
+    const copyPathBtn = document.createElement('button');
+    copyPathBtn.type = 'button';
+    copyPathBtn.className = 'btn btn-sm';
+    copyPathBtn.textContent = '复制路径';
+    copyPathBtn.addEventListener('click', () => {
+      if (services.copyText(currentSource.path)) {
+        services.showToast('已复制路径');
+      }
+    });
+    actions.appendChild(copyPathBtn);
+  } else if (currentSource.url) {
+    const copyUrlBtn = document.createElement('button');
+    copyUrlBtn.type = 'button';
+    copyUrlBtn.className = 'btn btn-sm';
+    copyUrlBtn.textContent = '复制链接';
+    copyUrlBtn.addEventListener('click', () => {
+      if (services.copyText(currentSource.url)) {
+        services.showToast('已复制链接');
+      }
+    });
+    actions.appendChild(copyUrlBtn);
+  }
+
+  if (actions.childNodes.length) {
+    fileInfoContent.appendChild(actions);
+  }
 }
 
-// 创建 Lottie 动画
+function renderRecentFiles() {
+  if (!recentListEl) return;
+  const list = services.getRecentFiles();
+  recentListEl.innerHTML = '';
+
+  const hasItems = list.length > 0;
+  const missingCount = list.filter((item) => item.type === 'file' && !services.fileExists(item.path)).length;
+
+  if (clearRecentBtn) clearRecentBtn.disabled = !hasItems;
+  if (clearMissingRecentBtn) clearMissingRecentBtn.disabled = missingCount === 0;
+
+  if (!hasItems) {
+    const empty = document.createElement('p');
+    empty.className = 'recent-empty';
+    empty.textContent = '暂无最近打开';
+    recentListEl.appendChild(empty);
+    return;
+  }
+
+  list.forEach((item) => {
+    const isUrl = item.type === 'url';
+    const exists = isUrl ? true : services.fileExists(item.path);
+    const location = isUrl ? item.url : item.path;
+    const row = document.createElement('div');
+    row.className = exists ? 'recent-item' : 'recent-item recent-item-missing';
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'recent-item-main';
+    mainBtn.title = location;
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'recent-item-name';
+    nameEl.textContent = `${item.name || location}${isUrl ? ' · 网络' : ''}`;
+
+    const pathEl = document.createElement('span');
+    pathEl.className = 'recent-item-path';
+    pathEl.textContent = location;
+
+    mainBtn.appendChild(nameEl);
+    if (!exists) {
+      const metaEl = document.createElement('span');
+      metaEl.className = 'recent-item-meta';
+      metaEl.textContent = '文件已失效';
+      mainBtn.appendChild(metaEl);
+    }
+    mainBtn.appendChild(pathEl);
+
+    mainBtn.addEventListener('click', () => {
+      if (isBusy) return;
+      if (!exists) {
+        services.showError('文件不存在，已从最近打开中移除');
+        services.removeRecentItem(item);
+        renderRecentFiles();
+        return;
+      }
+      hideRecentPage();
+      if (isUrl) {
+        lottieUrlInput.value = item.url;
+        handleLoadUrl({ force: true });
+      } else {
+        loadLottieFile(item.path);
+      }
+    });
+
+    const side = document.createElement('div');
+    side.className = 'recent-item-side';
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'recent-item-remove';
+    removeBtn.textContent = '删除';
+    removeBtn.title = '从最近打开中移除';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      services.removeRecentItem(item);
+      renderRecentFiles();
+    });
+    side.appendChild(removeBtn);
+
+    const timeText = services.formatOpenedAt(item.openedAt);
+    if (timeText) {
+      const timeEl = document.createElement('span');
+      timeEl.className = 'recent-item-time';
+      timeEl.textContent = timeText;
+      timeEl.title = timeText;
+      side.appendChild(timeEl);
+    }
+
+    row.appendChild(mainBtn);
+    row.appendChild(side);
+    recentListEl.appendChild(row);
+  });
+}
+
 function createLottieAnimation(shouldAutoplay = null) {
   try {
-    // 清理现有动画
-    if (lottieAnimation) {
-      try {
-        lottieAnimation.stop();
-        lottieAnimation.destroy();
-      } catch (e) {
-        console.error('清理旧动画时出错:', e);
-      }
-      lottieAnimation = null;
-    }
-
-    // 清理容器
-    if (lottieContainer) {
-      lottieContainer.innerHTML = '';
-    }
-    
-    // 初始化帧信息显示
+    destroyCurrentAnimation();
+    if (lottieContainer) lottieContainer.innerHTML = '';
     resetFrameInfo();
 
-    // 决定是否自动播放
     const autoplay = shouldAutoplay !== null ? shouldAutoplay : currentSettings.autoplay;
-
-    // 检查动画数据是否有效
     if (!animationData) {
-      console.error('动画数据无效，无法创建动画');
-      return;
+      console.error('动画数据无效');
+      setPlaybackEnabled(false);
+      return false;
     }
 
-    // 应用当前设置
-    const animSettings = {
+    lottieAnimation = lottie.loadAnimation({
       container: lottieContainer,
       renderer: 'svg',
       loop: currentSettings.loop,
-      autoplay: false, // 始终设为false，手动控制播放
+      autoplay: false,
       animationData: animationData,
       rendererSettings: {
         preserveAspectRatio: 'xMidYMid meet',
         clearCanvas: false,
         progressiveLoad: true,
-        hideOnTransparent: true,
+        hideOnTransparent: true
       }
-    };
+    });
 
-    // 创建新动画
-    lottieAnimation = lottie.loadAnimation(animSettings);
-
-    // 设置速度和方向
     lottieAnimation.setSpeed(currentSettings.speed);
-
-    // 设置背景色
     updateContainerBackground();
-
-    // 添加帧更新事件
     lottieAnimation.addEventListener('enterFrame', updateFrameInfo);
 
-    // 添加帧数计算偏移修正函数
-    lottieAnimation.addEventListener('DOMLoaded', function() {
+    lottieAnimation.addEventListener('DOMLoaded', function () {
       try {
-        // 检查动画的真实总帧数
+        if (!lottieAnimation) return;
         const totalFrames = lottieAnimation.getDuration(true);
-        console.log(`真实总帧数: ${totalFrames}, 标称总帧数: ${lottieAnimation.totalFrames}`);
-        
-        // 更新进度条的最大值为准确的总帧数
         frameSlider.max = totalFrames;
         totalFramesEl.textContent = totalFrames;
-        
-        // 确保位于第一帧
-        if (lottieAnimation) {
-          lottieAnimation.goToAndStop(0, true);
-          updateFrameInfo();
-        }
+        lottieAnimation.goToAndStop(0, true);
+        updateFrameInfo();
       } catch (e) {
-        console.error('DOMLoaded事件处理出错:', e);
+        console.error('DOMLoaded 处理失败:', e);
       }
     });
 
-    // 添加动画完成事件监听器
-    lottieAnimation.addEventListener('complete', function() {
+    lottieAnimation.addEventListener('complete', function () {
       try {
-        // 如果未设置循环，则在完成后更新状态
-        if (!currentSettings.loop) {
-          isPlaying = false;
-          hasCompleted = true;
-          updatePlayPauseButtonState();
-          
-          // 获取真正的最后一帧(兼容性更强的方法)
-          const lastFrame = lottieAnimation.totalFrames;
-          console.log(`尝试设置到最后一帧: ${lastFrame}`);
-          
-          // 确保停在真正的最后一帧
-          setTimeout(() => {
-            if (lottieAnimation) {
-              lottieAnimation.goToAndStop(lastFrame, true);
-              // 更新显示
-              updateFrameInfo();
-            }
-          }, 50);
-        }
+        if (!lottieAnimation || currentSettings.loop) return;
+        isPlaying = false;
+        hasCompleted = true;
+        updatePlayPauseButtonState();
+        const lastFrame = lottieAnimation.totalFrames;
+        setTimeout(() => {
+          if (!lottieAnimation) return;
+          lottieAnimation.goToAndStop(lastFrame, true);
+          updateFrameInfo();
+        }, 50);
       } catch (e) {
-        console.error('处理动画完成事件出错:', e);
+        console.error('complete 处理失败:', e);
       }
     });
 
-    // 添加错误事件监听
-    lottieAnimation.addEventListener('error', function(error) {
-      console.error('Lottie动画错误:', error);
-      services.showError('动画播放出错，请尝试重新加载文件');
+    lottieAnimation.addEventListener('error', function (error) {
+      console.error('Lottie 动画错误:', error);
+      services.showError('动画播放出错，请重新加载文件');
     });
 
-    // 重置播放完成状态
     hasCompleted = false;
-    
-    // 为后续播放准备状态
     isPlaying = autoplay;
     updatePlayPauseButtonState();
-    
+    setPlaybackEnabled(true);
     return true;
   } catch (error) {
-    console.error('创建动画时出错:', error);
-    services.showError('创建动画失败，请尝试重新加载文件');
+    console.error('创建动画失败:', error);
+    services.showError('创建动画失败，请重新加载文件');
+    setPlaybackEnabled(false);
     return false;
   }
 }
 
-// 添加帧信息重置函数
 function resetFrameInfo() {
   frameSlider.value = 0;
-  currentFrameEl.textContent = "0";
+  currentFrameEl.textContent = '0';
+  if (currentTimeEl) currentTimeEl.textContent = '0.00s';
+  if (totalTimeEl) {
+    const max = Number(frameSlider.max) || 0;
+    totalTimeEl.textContent = frameToTimeLabel(max);
+  }
 }
 
-// 更新帧信息
 function updateFrameInfo() {
   if (!lottieAnimation) return;
-
   const currentFrame = Math.round(lottieAnimation.currentFrame);
   currentFrameEl.textContent = currentFrame;
   frameSlider.value = currentFrame;
+  if (currentTimeEl) currentTimeEl.textContent = frameToTimeLabel(currentFrame);
+  if (totalTimeEl) {
+    const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
+    totalTimeEl.textContent = frameToTimeLabel(max);
+  }
 }
 
-// 切换播放/暂停状态
 function togglePlayPause() {
   if (!lottieAnimation) return;
 
@@ -545,195 +803,163 @@ function togglePlayPause() {
       lottieAnimation.pause();
       isPlaying = false;
     } else {
-      // 检查是否应该从头开始播放
-      const shouldRestart = 
-        // 如果接近动画结束
-        (lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 5) || 
-        // 或者动画已停止在结束位置或接近结束位置
-        (lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 2) ||
-        // 或者动画已经播放完成过一次
-        hasCompleted;
-      
-      if (shouldRestart) {
-        // 从第一帧开始
+      const nearEnd =
+        lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 2 || hasCompleted;
+      if (nearEnd) {
         lottieAnimation.goToAndPlay(0, true);
         hasCompleted = false;
       } else {
-        // 从当前位置继续
         lottieAnimation.play();
       }
       isPlaying = true;
     }
-
     updatePlayPauseButtonState();
   } catch (error) {
-    console.error('切换播放状态时出错:', error);
-    // 尝试重置动画状态
+    console.error('切换播放状态失败:', error);
     isPlaying = false;
     updatePlayPauseButtonState();
   }
 }
 
-// 更新播放/暂停按钮状态
 function updatePlayPauseButtonState() {
   playPauseBtn.textContent = isPlaying ? '暂停' : '播放';
 }
 
-// 停止动画
 function stopAnimation() {
   if (!lottieAnimation) return;
-
   lottieAnimation.stop();
-  // 确保回到第一帧
   lottieAnimation.goToAndStop(0, true);
   isPlaying = false;
+  hasCompleted = false;
   updatePlayPauseButtonState();
+  updateFrameInfo();
 }
 
-// 更新速度
 function updateSpeed() {
-  if (!lottieAnimation) return;
-
   const speed = parseFloat(speedRange.value);
   speedValue.textContent = `${speed.toFixed(1)}x`;
-  lottieAnimation.setSpeed(speed);
   currentSettings.speed = speed;
+  if (lottieAnimation) lottieAnimation.setSpeed(speed);
 }
 
-// 更新循环设置
 function updateLoop() {
-  // 始终更新当前设置
   const loop = loopToggle.checked;
   currentSettings.loop = loop;
-  
-  // 如果有活动的动画，也更新动画属性
-  if (lottieAnimation) {
-    lottieAnimation.setLoop(loop);
-    
-    // 如果已经播放结束，则需要重新启动
-    if (!isPlaying && loop && lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 1) {
-      lottieAnimation.goToAndPlay(0, true);
-      isPlaying = true;
-      updatePlayPauseButtonState();
-    }
+  persistSettings();
+  if (!lottieAnimation) return;
+
+  lottieAnimation.setLoop(loop);
+  if (!isPlaying && loop && lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 1) {
+    lottieAnimation.goToAndPlay(0, true);
+    isPlaying = true;
+    updatePlayPauseButtonState();
   }
 }
 
-// 更新自动播放设置
 function updateAutoplay() {
   currentSettings.autoplay = autoplayToggle.checked;
-  // 自动播放只会在下次加载时生效
+  persistSettings();
 }
 
-// 从颜色选择器更新背景颜色并更新自定义按钮的外观
 function updateBackgroundColorFromPicker() {
   const newColor = bgColorPicker.value;
   currentSettings.backgroundColor = newColor;
   updateContainerBackground();
   updateCustomColorButton(newColor);
+  persistSettings();
 }
 
-// 设置预设背景颜色
 function setPresetBackgroundColor(color) {
   currentSettings.backgroundColor = color;
-  // 同步颜色选择器的值
-  bgColorPicker.value = color;
+  if (!isTransparentBg(color)) {
+    bgColorPicker.value = color;
+  }
   updateContainerBackground();
-  // 重置自定义颜色按钮为彩虹色
   resetCustomColorButton();
+  persistSettings();
 }
 
-// 更新自定义颜色按钮的外观
 function updateCustomColorButton(color) {
   const customBtn = document.getElementById('customColorBtn');
-  if (customBtn) {
-    // 移除彩虹渐变样式
-    customBtn.classList.remove('custom-color');
-    // 设置为选中的颜色
-    customBtn.style.backgroundColor = color;
-  }
+  if (!customBtn) return;
+  customBtn.classList.remove('custom-color');
+  customBtn.style.backgroundColor = color;
 }
 
-// 更新容器背景
 function updateContainerBackground() {
-  lottieContainer.style.backgroundColor = currentSettings.backgroundColor;
+  if (isTransparentBg(currentSettings.backgroundColor)) {
+    lottieContainer.style.backgroundColor = 'transparent';
+    lottieContainer.classList.add('checkerboard');
+  } else {
+    lottieContainer.classList.remove('checkerboard');
+    lottieContainer.style.backgroundColor = currentSettings.backgroundColor;
+  }
+  lottieContainer.classList.toggle(
+    'empty-hint-light',
+    shouldUseLightEmptyHint(currentSettings.backgroundColor)
+  );
 }
 
-// 重置自定义颜色按钮为默认的彩虹色
 function resetCustomColorButton() {
   const customBtn = document.getElementById('customColorBtn');
-  if (customBtn) {
-    customBtn.style.backgroundColor = '';
-    customBtn.classList.add('custom-color');
+  if (!customBtn) return;
+  customBtn.style.backgroundColor = '';
+  customBtn.classList.add('custom-color');
+}
+
+function syncUIWithSettings() {
+  loopToggle.checked = currentSettings.loop;
+  autoplayToggle.checked = currentSettings.autoplay;
+  speedRange.value = currentSettings.speed;
+  speedValue.textContent = `${Number(currentSettings.speed).toFixed(1)}x`;
+
+  const bg = currentSettings.backgroundColor;
+  if (isTransparentBg(bg)) {
+    resetCustomColorButton();
+  } else {
+    bgColorPicker.value = bg;
+    const presets = ['#FFFFFF', '#000000', '#808080', '#E3352F', '#3CC172', '#3490DC'];
+    const isPreset = presets.some((c) => c.toLowerCase() === String(bg).toLowerCase());
+    if (isPreset) resetCustomColorButton();
+    else updateCustomColorButton(bg);
+  }
+  updateContainerBackground();
+}
+
+function handlePluginEnter({ code, type, payload }) {
+  hideRecentPage();
+  services.initDarkMode();
+  services.applyDarkMode();
+
+  if (code === 'lottie_preview_file' && type === 'files') {
+    if (payload && payload.length > 0 && payload[0].isFile && isJsonPath(payload[0].path)) {
+      loadLottieFile(payload[0].path);
+    } else {
+      services.showError('请选择有效的 Lottie JSON 文件');
+    }
+  } else if (code === 'lottie_preview_link' && type === 'regex') {
+    if (payload && typeof payload === 'string' && /^https?:\/\/\S+\.json(\?\S*)?(#\S*)?$/i.test(payload)) {
+      lottieUrlInput.value = payload;
+      handleLoadUrl({ force: true });
+    } else {
+      services.showError('请提供有效的 Lottie JSON 链接');
+    }
   }
 }
 
-// 生成速度锚点圆点
-function renderSpeedMarks() {
-  // 设置初始速度值显示
-  if (speedValue && speedRange) {
-    speedValue.textContent = `${parseFloat(speedRange.value).toFixed(1)}x`;
-  }
-
-  const marks = [];
-  for (let v = 0.5; v <= 3.0; v += 0.5) {
-    marks.push(v.toFixed(1));
-  }
-  const marksContainer = document.getElementById('speedMarks');
-  if (!marksContainer) return;
-  marksContainer.innerHTML = '';
-  const min = parseFloat(speedRange.min);
-  const max = parseFloat(speedRange.max);
-  marks.forEach((val) => {
-    const percent = (parseFloat(val) - min) / (max - min);
-    const mark = document.createElement('div');
-    mark.className = 'mark';
-    mark.style.left = `${percent * 100}%`;
-    mark.title = val;
-    marksContainer.appendChild(mark);
+if (typeof utools !== 'undefined') {
+  utools.onPluginEnter((enter) => {
+    if (!pluginReady || !window.services) {
+      pendingPluginEnter = enter;
+      return;
+    }
+    services = window.services;
+    handlePluginEnter(enter);
   });
-}
 
-function bindEvents() {
-  // 监听插件进入事件
-  utools.onPluginEnter(({code, type, payload}) => {
-    if (code === 'lottie_preview_file' && type === 'files') {
-      if (payload && payload.length > 0 && payload[0].isFile && payload[0].path.endsWith('.json')) {
-        loadLottieFile(payload[0].path);
-      } else {
-        services.showError('请选择有效的 Lottie JSON 文件');
-      }
-    } else if (code === 'lottie_preview_link' && type === 'regex') {
-      if (payload && typeof payload === 'string' && payload.match(/^https?:\/\/.+\.json$/i)) {
-        // 对于网络链接，直接填充URL输入框并加载
-        lottieUrlInput.value = payload;
-        handleLoadUrl();
-      } else {
-        services.showError('请提供有效的 Lottie JSON 链接');
-      }
+  utools.onPluginOut(() => {
+    if (window.services && typeof window.services.teardownDarkMode === 'function') {
+      window.services.teardownDarkMode();
     }
   });
-}
-
-// 新增同步UI和设置的函数
-function syncUIWithSettings() {
-  // 同步循环设置
-  loopToggle.checked = currentSettings.loop;
-  
-  // 同步自动播放设置
-  autoplayToggle.checked = currentSettings.autoplay;
-  
-  // 同步速度设置
-  speedRange.value = currentSettings.speed;
-  speedValue.textContent = `${currentSettings.speed.toFixed(1)}x`;
-  
-  // 同步背景色设置
-  bgColorPicker.value = currentSettings.backgroundColor;
-  
-  // 如果是默认颜色或自定义色
-  if (currentSettings.backgroundColor === bgColorPicker.value) {
-    updateCustomColorButton(currentSettings.backgroundColor);
-  } else {
-    resetCustomColorButton();
-  }
 }

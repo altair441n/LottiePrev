@@ -1,194 +1,361 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
 const https = require('https');
 const http = require('http');
 
-// 当前加载的Lottie文件
+const MAX_REDIRECTS = 5;
+
 let currentLottieData = null;
 let currentFilePath = null;
 let currentFileUrl = null;
-let currentSettings = {
-  loop: true,
-  autoplay: true,
-  speed: 1,
-  direction: 1,
-  backgroundColor: 'transparent'
-};
+let missingAssets = [];
 
-/**
- * 加载Lottie JSON文件
- * @param {string} filePath 文件路径
- * @returns {Object} 加载结果
- */
-function loadLottieFile(filePath) {
-  try {
-    if (!filePath) return { success: false, message: '文件路径无效' };
-    
-    if (!fs.existsSync(filePath)) {
-      return { success: false, message: '文件不存在' };
-    }
-    
-    const fileContent = fs.readFileSync(filePath, 'utf8');
-    let jsonData;
-    
-    try {
-      jsonData = JSON.parse(fileContent);
-    } catch (error) {
-      return { success: false, message: '无效的JSON文件' };
-    }
-    
-    // 验证是否为有效的Lottie文件
-    if (!jsonData.v || !jsonData.layers) {
-      return { success: false, message: '不是有效的Lottie动画文件' };
-    }
-    
-    currentLottieData = jsonData;
-    currentFilePath = filePath;
-    currentFileUrl = null;
-    
-    return {
-      success: true,
-      data: jsonData,
-      fileName: path.basename(filePath),
-      filePath: filePath
-    };
-  } catch (error) {
-    console.error('加载Lottie文件失败:', error);
-    return { success: false, message: `加载失败: ${error.message}` };
+function isLottieJson(jsonData) {
+  return !!(jsonData && jsonData.v && Array.isArray(jsonData.layers));
+}
+
+function mimeFromExt(ext) {
+  switch (String(ext || '').toLowerCase()) {
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.gif':
+      return 'image/gif';
+    case '.webp':
+      return 'image/webp';
+    case '.svg':
+      return 'image/svg+xml';
+    default:
+      return 'application/octet-stream';
   }
 }
 
+function needsExternalImage(asset) {
+  if (!asset || asset.layers || !asset.p) return false;
+  if (asset.e === 1) return false;
+  if (String(asset.p).startsWith('data:')) return false;
+  if (/^https?:\/\//i.test(asset.p)) return false;
+  return true;
+}
+
+function cloneAnimationData(jsonData) {
+  return JSON.parse(JSON.stringify(jsonData));
+}
+
 /**
- * 从URL加载Lottie JSON
- * @param {string} url Lottie文件的URL
- * @returns {Promise<Object>} 加载结果的Promise
+ * 同目录 images/ 等外部图读入后写成 data URL 嵌进 JSON（lottie-web 在插件页无法直接读本地相对路径）
  */
-function loadLottieFromUrl(url) {
-  return new Promise((resolve, reject) => {
-    if (!url) {
-      resolve({ success: false, message: 'URL无效' });
+function embedLocalImageAssets(jsonData, jsonFilePath) {
+  const baseDir = path.dirname(jsonFilePath);
+  const data = cloneAnimationData(jsonData);
+  const missing = [];
+
+  if (!Array.isArray(data.assets)) {
+    return { data, missing };
+  }
+
+  for (const asset of data.assets) {
+    if (!needsExternalImage(asset)) continue;
+
+    const rel = path.join(asset.u || '', asset.p);
+    const fullPath = path.resolve(baseDir, rel);
+
+    if (!fs.existsSync(fullPath)) {
+      missing.push(rel.replace(/\\/g, '/'));
+      continue;
+    }
+
+    try {
+      const buf = fs.readFileSync(fullPath);
+      const mime = mimeFromExt(path.extname(fullPath));
+      asset.p = `data:${mime};base64,${buf.toString('base64')}`;
+      asset.u = '';
+      asset.e = 1;
+    } catch (error) {
+      missing.push(rel.replace(/\\/g, '/'));
+    }
+  }
+
+  return { data, missing };
+}
+
+function fetchBinary(url) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (e) {
+      resolve({ ok: false, message: '图片 URL 无效' });
       return;
     }
-    
-    // 确定使用http还是https
-    const client = url.startsWith('https') ? https : http;
-    
-    client.get(url, (response) => {
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        resolve({ success: false, message: `获取失败，状态码: ${response.statusCode}` });
+
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.get(url, (response) => {
+      const status = response.statusCode || 0;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = response.headers.location;
+        response.resume();
+        if (!location) {
+          resolve({ ok: false, message: `图片获取失败，状态码: ${status}` });
+          return;
+        }
+        try {
+          resolve({ ok: false, redirect: new URL(location, url).href });
+        } catch (e) {
+          resolve({ ok: false, message: '图片重定向地址无效' });
+        }
         return;
       }
-      
-      let data = '';
-      
-      response.on('data', (chunk) => {
-        data += chunk;
-      });
-      
+
+      if (status < 200 || status >= 300) {
+        response.resume();
+        resolve({ ok: false, message: `图片获取失败，状态码: ${status}` });
+        return;
+      }
+
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
       response.on('end', () => {
-        try {
-          const jsonData = JSON.parse(data);
-          
-          // 验证是否为有效的Lottie文件
-          if (!jsonData.v || !jsonData.layers) {
-            resolve({ success: false, message: '不是有效的Lottie动画文件' });
-            return;
-          }
-          
-          currentLottieData = jsonData;
-          currentFilePath = null;
-          currentFileUrl = url;
-          
-          const fileName = url.split('/').pop() || 'animation.json';
-          
-          resolve({
-            success: true,
-            data: jsonData,
-            fileName: fileName,
-            fileUrl: url
-          });
-        } catch (error) {
-          resolve({ success: false, message: `解析JSON失败: ${error.message}` });
-        }
+        resolve({
+          ok: true,
+          buffer: Buffer.concat(chunks),
+          contentType: response.headers['content-type']
+        });
       });
-    }).on('error', (error) => {
-      resolve({ success: false, message: `网络请求失败: ${error.message}` });
+    });
+
+    req.on('error', (error) => {
+      resolve({ ok: false, message: error.message || '图片网络请求失败' });
     });
   });
 }
 
-/**
- * 预览Lottie动画
- * @param {Object} settings 预览设置
- * @returns {Object} 预览结果
- */
-function previewLottie(settings = {}) {
-  if (!currentLottieData) {
-    return { success: false, message: '没有加载Lottie文件' };
+async function fetchBinaryFollow(url) {
+  let current = url;
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    const result = await fetchBinary(current);
+    if (result.redirect) {
+      if (i === MAX_REDIRECTS) return { ok: false, message: '图片重定向过多' };
+      current = result.redirect;
+      continue;
+    }
+    return result;
   }
-  
-  // 更新设置
-  if (settings) {
-    currentSettings = { ...currentSettings, ...settings };
-  }
-  
-  return {
-    success: true,
-    data: currentLottieData,
-    settings: currentSettings
-  };
+  return { ok: false, message: '图片重定向过多' };
 }
 
 /**
- * 获取当前Lottie动画信息
- * @returns {Object} Lottie信息
+ * 网络 JSON：按 JSON URL 解析相对路径，拉取外部图并嵌入
  */
+async function embedRemoteImageAssets(jsonData, jsonUrl) {
+  const data = cloneAnimationData(jsonData);
+  const missing = [];
+  if (!Array.isArray(data.assets)) {
+    return { data, missing };
+  }
+
+  for (const asset of data.assets) {
+    if (!needsExternalImage(asset)) continue;
+
+    const rel = `${asset.u || ''}${asset.p}`.replace(/\\/g, '/');
+    let imageUrl;
+    try {
+      imageUrl = new URL(rel, jsonUrl).href;
+    } catch (e) {
+      missing.push(rel);
+      continue;
+    }
+
+    const result = await fetchBinaryFollow(imageUrl);
+    if (!result.ok) {
+      missing.push(rel);
+      continue;
+    }
+
+    const ext = path.extname(rel.split('?')[0]);
+    const mime = (result.contentType && result.contentType.split(';')[0]) || mimeFromExt(ext);
+    asset.p = `data:${mime};base64,${result.buffer.toString('base64')}`;
+    asset.u = '';
+    asset.e = 1;
+  }
+
+  return { data, missing };
+}
+
+function loadLottieFile(filePath) {
+  try {
+    if (!filePath) return { success: false, message: '文件路径无效' };
+
+    if (!fs.existsSync(filePath)) {
+      return { success: false, message: '文件不存在' };
+    }
+
+    const fileContent = fs.readFileSync(filePath, 'utf8');
+    let jsonData;
+
+    try {
+      jsonData = JSON.parse(fileContent);
+    } catch (error) {
+      return { success: false, message: '无效的 JSON 文件' };
+    }
+
+    if (!isLottieJson(jsonData)) {
+      return { success: false, message: '不是有效的 Lottie 动画文件' };
+    }
+
+    const embedded = embedLocalImageAssets(jsonData, filePath);
+    currentLottieData = embedded.data;
+    currentFilePath = filePath;
+    currentFileUrl = null;
+    missingAssets = embedded.missing;
+
+    return {
+      success: true,
+      data: embedded.data,
+      fileName: path.basename(filePath),
+      filePath,
+      missingAssets: embedded.missing
+    };
+  } catch (error) {
+    console.error('加载 Lottie 文件失败:', error);
+    return { success: false, message: error.message || '加载失败' };
+  }
+}
+
+function requestOnce(url) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (e) {
+      resolve({ ok: false, message: 'URL 无效' });
+      return;
+    }
+
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.get(url, (response) => {
+      const status = response.statusCode || 0;
+
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = response.headers.location;
+        response.resume();
+        if (!location) {
+          resolve({ ok: false, message: `获取失败，状态码: ${status}` });
+          return;
+        }
+        try {
+          resolve({ ok: false, redirect: new URL(location, url).href });
+        } catch (e) {
+          resolve({ ok: false, message: '重定向地址无效' });
+        }
+        return;
+      }
+
+      if (status < 200 || status >= 300) {
+        response.resume();
+        resolve({ ok: false, message: `获取失败，状态码: ${status}` });
+        return;
+      }
+
+      let data = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => {
+        data += chunk;
+      });
+      response.on('end', () => {
+        resolve({ ok: true, data });
+      });
+    });
+
+    req.on('error', (error) => {
+      resolve({ ok: false, message: error.message || '网络请求失败' });
+    });
+  });
+}
+
+async function loadLottieFromUrl(url) {
+  if (!url) return { success: false, message: 'URL 无效' };
+
+  let current = url;
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    const result = await requestOnce(current);
+    if (result.redirect) {
+      if (i === MAX_REDIRECTS) {
+        return { success: false, message: '重定向过多' };
+      }
+      current = result.redirect;
+      continue;
+    }
+    if (!result.ok) {
+      return { success: false, message: result.message || '网络请求失败' };
+    }
+
+    try {
+      const jsonData = JSON.parse(result.data);
+      if (!isLottieJson(jsonData)) {
+        return { success: false, message: '不是有效的 Lottie 动画文件' };
+      }
+
+      const embedded = await embedRemoteImageAssets(jsonData, current);
+      currentLottieData = embedded.data;
+      currentFilePath = null;
+      currentFileUrl = current;
+      missingAssets = embedded.missing;
+
+      const fileName = current.split('/').pop().split('?')[0] || 'animation.json';
+
+      return {
+        success: true,
+        data: embedded.data,
+        fileName,
+        fileUrl: current,
+        missingAssets: embedded.missing
+      };
+    } catch (error) {
+      return { success: false, message: error.message || '解析 JSON 失败' };
+    }
+  }
+
+  return { success: false, message: '重定向过多' };
+}
+
 function getLottieInfo() {
   if (!currentLottieData) {
-    return { success: false, message: '没有加载Lottie文件' };
+    return { success: false, message: '没有加载 Lottie 文件' };
   }
-  
+
+  const totalFrames = currentLottieData.op - currentLottieData.ip;
+  const frameRate = currentLottieData.fr || 0;
+  const durationSec = frameRate > 0 ? totalFrames / frameRate : 0;
+
   const info = {
     version: currentLottieData.v,
-    frameRate: currentLottieData.fr,
+    frameRate,
     width: currentLottieData.w,
     height: currentLottieData.h,
-    totalFrames: currentLottieData.op - currentLottieData.ip,
+    totalFrames,
+    durationSec,
     startFrame: currentLottieData.ip,
     endFrame: currentLottieData.op,
     layers: currentLottieData.layers.length,
     assets: currentLottieData.assets ? currentLottieData.assets.length : 0,
-    fileName: currentFilePath ? path.basename(currentFilePath) : 
-              currentFileUrl ? currentFileUrl.split('/').pop() || 'animation.json' : null,
+    missingAssets: missingAssets.slice(),
+    fileName: currentFilePath
+      ? path.basename(currentFilePath)
+      : currentFileUrl
+        ? currentFileUrl.split('/').pop().split('?')[0] || 'animation.json'
+        : null,
     filePath: currentFilePath,
     fileUrl: currentFileUrl
   };
-  
-  return {
-    success: true,
-    info
-  };
+
+  return { success: true, info };
 }
 
-/**
- * 更新Lottie预览设置
- * @param {Object} settings 新设置
- * @returns {Object} 更新后的设置
- */
-function updateLottieSettings(settings) {
-  if (settings) {
-    currentSettings = { ...currentSettings, ...settings };
-  }
-  
-  return { success: true, settings: currentSettings };
-}
-
-// 导出模块
 module.exports = {
   loadLottieFile,
   loadLottieFromUrl,
-  previewLottie,
-  getLottieInfo,
-  updateLottieSettings
-}; 
+  getLottieInfo
+};

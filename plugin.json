@@ -35,7 +35,7 @@
         {
           "type": "regex",
           "label": "Lottie 预览",
-          "match": "/^https?:\\/\\/.+\\.json$/i"
+          "match": "/^https?:\\/\\/\\S+\\.json(\\?\\S*)?(#\\S*)?$/i"
         }
       ]
     }
