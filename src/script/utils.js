@@ -334,7 +334,7 @@ function loadSettings() {
     removeStoredSettingsKeys();
     return settings;
   } catch (e) {
-    return readLegacySettings();
+    return { ...DEFAULT_SETTINGS };
   }
 }
 
@@ -383,7 +383,7 @@ function getRecentFiles() {
     removeLegacyRecentKeys();
     return list;
   } catch (e) {
-    return normalizeRecentList(readLegacyRecents());
+    return [];
   }
 }
 
