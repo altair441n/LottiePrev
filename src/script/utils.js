@@ -1,7 +1,10 @@
 const fs = require('fs');
+const path = require('path');
 
 const SETTINGS_KEY = 'lottieprev.settings';
 const RECENTS_KEY = 'lottieprev.recents';
+const SETTINGS_FILE_NAME = 'settings.json';
+const RECENTS_FILE_NAME = 'recents.json';
 const MAX_RECENTS = 8;
 
 const DEFAULT_SETTINGS = {
@@ -151,19 +154,22 @@ function storageSet(key, value) {
   try {
     if (typeof utools !== 'undefined' && utools.dbStorage) {
       utools.dbStorage.setItem(key, value);
-      return;
+      return true;
     }
   } catch (e) {
     // ignore
   }
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch (e) {
-    // ignore
+    return false;
   }
 }
 
-// 设置用全局 key（可随 uTools 数据同步）；最近打开用 nativeId 前缀，存本机路径/URL
+// 设置和最近打开都只留在本机。
+// 8.0+ 写到 getPluginLocalDataPath() 下的 settings.json、recents.json。
+// 没有该接口时用 dbStorage，key 带 nativeId 前缀，不跨设备同步。
 function deviceStorageKey(suffix) {
   try {
     if (typeof utools !== 'undefined' && typeof utools.getNativeId === 'function') {
@@ -175,27 +181,65 @@ function deviceStorageKey(suffix) {
   return `local/${suffix}`;
 }
 
-function loadSettings() {
-  const saved = storageGet(SETTINGS_KEY, null);
-  if (!saved || typeof saved !== 'object') return { ...DEFAULT_SETTINGS };
-  return {
-    loop: saved.loop !== false,
-    autoplay: saved.autoplay !== false,
-    speed: typeof saved.speed === 'number' && saved.speed > 0 ? saved.speed : 1,
-    backgroundColor: typeof saved.backgroundColor === 'string' ? saved.backgroundColor : 'transparent'
-  };
+function pluginDataFile(fileName) {
+  try {
+    if (typeof utools === 'undefined' || typeof utools.getPluginLocalDataPath !== 'function') {
+      return '';
+    }
+    const dir = utools.getPluginLocalDataPath();
+    if (!dir || typeof dir !== 'string') return '';
+    return path.join(dir, fileName);
+  } catch (e) {
+    return '';
+  }
 }
 
-function saveSettings(settings) {
-  storageSet(SETTINGS_KEY, {
-    loop: !!settings.loop,
-    autoplay: !!settings.autoplay,
-    speed: Number(settings.speed) || 1,
-    backgroundColor: settings.backgroundColor || 'transparent'
-  });
+function recentsFilePath() {
+  return pluginDataFile(RECENTS_FILE_NAME);
 }
 
-function getRecentFiles() {
+function settingsFilePath() {
+  return pluginDataFile(SETTINGS_FILE_NAME);
+}
+
+function removeDbStorageItem(key) {
+  try {
+    if (typeof utools === 'undefined' || !utools.dbStorage || typeof utools.dbStorage.removeItem !== 'function') {
+      return;
+    }
+    utools.dbStorage.removeItem(key);
+  } catch (e) {
+    // ignore
+  }
+}
+
+function removeLegacyRecentKeys() {
+  removeDbStorageItem(deviceStorageKey(RECENTS_KEY));
+  removeDbStorageItem(RECENTS_KEY);
+}
+
+function readLegacyRecents() {
+  const deviceKey = deviceStorageKey(RECENTS_KEY);
+  let list = storageGet(deviceKey, null);
+  if (list == null) {
+    const legacy = storageGet(RECENTS_KEY, null);
+    list = Array.isArray(legacy) ? legacy : [];
+  }
+  return Array.isArray(list) ? list : [];
+}
+
+function readRecentsFile(filePath) {
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!Array.isArray(parsed)) throw new Error('invalid recents');
+  return parsed;
+}
+
+function normalizeRecentList(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map(normalizeRecentItem).filter(Boolean);
+}
+
+function getRecentFilesFromDb() {
   const key = deviceStorageKey(RECENTS_KEY);
   let list = storageGet(key, null);
   // 旧全局 key 迁到带 nativeId 的本机 key
@@ -204,8 +248,143 @@ function getRecentFiles() {
     list = Array.isArray(legacy) ? legacy : [];
     if (list.length) storageSet(key, list);
   }
-  if (!Array.isArray(list)) return [];
-  return list.map(normalizeRecentItem).filter(Boolean);
+  return normalizeRecentList(list);
+}
+
+function normalizeSettings(saved) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return { ...DEFAULT_SETTINGS };
+  return {
+    loop: saved.loop !== false,
+    autoplay: saved.autoplay !== false,
+    speed: typeof saved.speed === 'number' && saved.speed > 0 ? saved.speed : 1,
+    backgroundColor: typeof saved.backgroundColor === 'string' ? saved.backgroundColor : 'transparent'
+  };
+}
+
+function serializeSettings(settings) {
+  const source = settings || {};
+  return {
+    loop: !!source.loop,
+    autoplay: !!source.autoplay,
+    speed: Number(source.speed) || 1,
+    backgroundColor: source.backgroundColor || 'transparent'
+  };
+}
+
+function removeStorageCopy(key) {
+  removeDbStorageItem(key);
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) localStorage.removeItem(key);
+  } catch (e) {
+    // ignore
+  }
+}
+
+function removeSyncedSettingsKey() {
+  removeStorageCopy(SETTINGS_KEY);
+}
+
+function removeStoredSettingsKeys() {
+  const deviceKey = deviceStorageKey(SETTINGS_KEY);
+  if (deviceKey !== SETTINGS_KEY) removeStorageCopy(deviceKey);
+  removeSyncedSettingsKey();
+}
+
+function readLegacySettings() {
+  const deviceKey = deviceStorageKey(SETTINGS_KEY);
+  let saved = storageGet(deviceKey, null);
+  if (saved == null && deviceKey !== SETTINGS_KEY) {
+    saved = storageGet(SETTINGS_KEY, null);
+  }
+  return normalizeSettings(saved);
+}
+
+function loadSettingsFromDb() {
+  const key = deviceStorageKey(SETTINGS_KEY);
+  const saved = storageGet(key, null);
+  if (saved == null && key !== SETTINGS_KEY) {
+    const legacy = storageGet(SETTINGS_KEY, null);
+    if (legacy != null) {
+      const normalized = normalizeSettings(legacy);
+      if (storageSet(key, serializeSettings(normalized))) removeSyncedSettingsKey();
+      return normalized;
+    }
+  }
+  if (saved != null && key !== SETTINGS_KEY) removeSyncedSettingsKey();
+  return normalizeSettings(saved);
+}
+
+function loadSettings() {
+  const filePath = settingsFilePath();
+  if (!filePath) return loadSettingsFromDb();
+
+  try {
+    if (!fs.existsSync(filePath)) {
+      const migrated = readLegacySettings();
+      fs.writeFileSync(filePath, JSON.stringify(serializeSettings(migrated)), 'utf8');
+      removeStoredSettingsKeys();
+      return migrated;
+    }
+  } catch (e) {
+    return readLegacySettings();
+  }
+
+  try {
+    const settings = readSettingsFile(filePath);
+    removeStoredSettingsKeys();
+    return settings;
+  } catch (e) {
+    return readLegacySettings();
+  }
+}
+
+function readSettingsFile(filePath) {
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('invalid settings');
+  }
+  return normalizeSettings(parsed);
+}
+
+function saveSettings(settings) {
+  const payload = serializeSettings(settings);
+  const filePath = settingsFilePath();
+  if (!filePath) {
+    const key = deviceStorageKey(SETTINGS_KEY);
+    if (storageSet(key, payload) && key !== SETTINGS_KEY) removeSyncedSettingsKey();
+    return;
+  }
+  try {
+    const existed = fs.existsSync(filePath);
+    fs.writeFileSync(filePath, JSON.stringify(payload), 'utf8');
+    if (!existed) removeStoredSettingsKeys();
+  } catch (e) {
+    // 本地目录写入失败时保留 dbStorage 旧记录，避免设置重新进入同步库
+  }
+}
+
+function getRecentFiles() {
+  const filePath = recentsFilePath();
+  if (!filePath) return getRecentFilesFromDb();
+
+  try {
+    if (!fs.existsSync(filePath)) {
+      const migrated = readLegacyRecents();
+      fs.writeFileSync(filePath, JSON.stringify(migrated), 'utf8');
+      removeLegacyRecentKeys();
+      return normalizeRecentList(migrated);
+    }
+  } catch (e) {
+    return normalizeRecentList(readLegacyRecents());
+  }
+
+  try {
+    const list = normalizeRecentList(readRecentsFile(filePath));
+    removeLegacyRecentKeys();
+    return list;
+  } catch (e) {
+    return normalizeRecentList(readLegacyRecents());
+  }
 }
 
 function normalizeRecentItem(item) {
@@ -235,8 +414,20 @@ function recentIdentity(item) {
 }
 
 function saveRecentFiles(list) {
-  storageSet(deviceStorageKey(RECENTS_KEY), list);
-  return list;
+  const payload = Array.isArray(list) ? list : [];
+  const filePath = recentsFilePath();
+  if (!filePath) {
+    storageSet(deviceStorageKey(RECENTS_KEY), payload);
+    return payload;
+  }
+  try {
+    const existed = fs.existsSync(filePath);
+    fs.writeFileSync(filePath, JSON.stringify(payload), 'utf8');
+    if (!existed) removeLegacyRecentKeys();
+  } catch (e) {
+    // 本地目录写入失败时保留 dbStorage 旧记录，避免本机路径重新进入同步库
+  }
+  return payload;
 }
 
 function fileExists(filePath) {
