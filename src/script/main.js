@@ -19,6 +19,7 @@ let currentSettings = {
 };
 
 const lottieContainer = document.getElementById('lottieContainer');
+const lottieStage = document.getElementById('lottieStage');
 const fileInfoContent = document.getElementById('fileInfoContent');
 const mainContent = document.getElementById('mainContent');
 const recentPage = document.getElementById('recentPage');
@@ -61,13 +62,67 @@ function isMacPlatform() {
 function updateShortcutHint() {
   if (!shortcutHint) return;
   const jumpMod = isMacPlatform() ? 'Cmd' : 'Ctrl';
-  shortcutHint.textContent = '';
-  const line1 = document.createElement('span');
-  line1.textContent = `空格 播放/暂停，← / → 逐帧`;
-  const line2 = document.createElement('span');
-  line2.textContent = `${jumpMod} + ← / → 首末帧`;
-  shortcutHint.appendChild(line1);
-  shortcutHint.appendChild(line2);
+  shortcutHint.setAttribute(
+    'data-tip',
+    [
+      '空格 播放/暂停',
+      '← / → 逐帧',
+      `${jumpMod} + ← / → 首末帧`
+    ].join('\n')
+  );
+}
+
+const TIP_DELAY = 500;
+let tipNode = null;
+let tipTimer = 0;
+let tipTarget = null;
+
+function ensureTip() {
+  if (tipNode) return tipNode;
+  tipNode = document.createElement('div');
+  tipNode.className = 'app-tip';
+  tipNode.hidden = true;
+  document.body.appendChild(tipNode);
+  return tipNode;
+}
+
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipTimer = 0;
+  tipTarget = null;
+  if (tipNode) tipNode.hidden = true;
+}
+
+function placeTip(host) {
+  const text = host.getAttribute('data-tip') || '';
+  if (!text) return;
+  const node = ensureTip();
+  node.textContent = text;
+  node.hidden = false;
+  const rect = host.getBoundingClientRect();
+  const tipRect = node.getBoundingClientRect();
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - tipRect.width - 8));
+  let top = rect.bottom + 6;
+  if (top + tipRect.height > window.innerHeight - 8) top = Math.max(8, rect.top - tipRect.height - 6);
+  node.style.left = `${left}px`;
+  node.style.top = `${top}px`;
+}
+
+function bindAppTips() {
+  document.addEventListener('mousemove', (event) => {
+    const node = event.target && event.target.closest ? event.target.closest('[data-tip]') : null;
+    const host = node && node.getAttribute('data-tip') ? node : null;
+    if (host === tipTarget) return;
+    clearTimeout(tipTimer);
+    tipTimer = 0;
+    if (tipNode) tipNode.hidden = true;
+    tipTarget = host;
+    if (!host) return;
+    tipTimer = setTimeout(() => {
+      tipTimer = 0;
+      if (tipTarget === host) placeTip(host);
+    }, TIP_DELAY);
+  });
 }
 
 function isTransparentBg(color) {
@@ -109,6 +164,7 @@ function setPlaybackEnabled(enabled) {
 }
 
 function destroyCurrentAnimation() {
+  if (lottieContainer) lottieContainer.classList.remove('has-animation');
   if (!lottieAnimation) return;
   try {
     lottieAnimation.stop();
@@ -137,11 +193,15 @@ function finishLoad(seq) {
   return true;
 }
 
+function clearLottieStage() {
+  if (lottieStage) lottieStage.innerHTML = '';
+}
+
 function scheduleAfterLoad(seq, autoplay) {
   // 容器清空后再挂载，与上一次 SVG 错开同一帧
   setTimeout(() => {
     if (seq !== loadSeq) return;
-    if (lottieContainer) lottieContainer.innerHTML = '';
+    clearLottieStage();
     createLottieAnimation(false);
     if (!lottieAnimation || seq !== loadSeq) return;
 
@@ -173,6 +233,7 @@ function init() {
   syncUIWithSettings();
   setPlaybackEnabled(false);
   updateShortcutHint();
+  bindAppTips();
   setupEventListeners();
   setupDropZone();
   renderRecentFiles();
@@ -502,9 +563,16 @@ function loadLottieFile(filePath) {
 }
 
 function formatDuration(seconds) {
-  if (!seconds || !isFinite(seconds)) return '0s';
+  if (typeof seconds !== 'number' || !isFinite(seconds) || seconds < 0) return '0.00s';
   if (seconds < 10) return `${seconds.toFixed(2)}s`;
   return `${seconds.toFixed(1)}s`;
+}
+
+function reserveProgressReadouts() {
+  const frameSizer = document.querySelector('.progress-frames .progress-sizer');
+  const timeSizer = document.querySelector('.progress-time .progress-sizer');
+  if (frameSizer && totalFramesEl) frameSizer.textContent = totalFramesEl.textContent || '0';
+  if (timeSizer && totalTimeEl) timeSizer.textContent = totalTimeEl.textContent || '0.00s';
 }
 
 function displayFileInfo() {
@@ -518,6 +586,7 @@ function displayFileInfo() {
   frameSlider.max = totalFrames;
   resetFrameInfo();
   if (totalTimeEl) totalTimeEl.textContent = formatDuration(info.durationSec);
+  reserveProgressReadouts();
 
   const table = document.createElement('table');
   const rows = [
@@ -697,7 +766,7 @@ function renderRecentFiles() {
 function createLottieAnimation(shouldAutoplay = null) {
   try {
     destroyCurrentAnimation();
-    if (lottieContainer) lottieContainer.innerHTML = '';
+    clearLottieStage();
     resetFrameInfo();
 
     const autoplay = shouldAutoplay !== null ? shouldAutoplay : currentSettings.autoplay;
@@ -708,7 +777,7 @@ function createLottieAnimation(shouldAutoplay = null) {
     }
 
     lottieAnimation = lottie.loadAnimation({
-      container: lottieContainer,
+      container: lottieStage || lottieContainer,
       renderer: 'svg',
       loop: currentSettings.loop,
       autoplay: false,
@@ -731,6 +800,7 @@ function createLottieAnimation(shouldAutoplay = null) {
         const totalFrames = lottieAnimation.getDuration(true);
         frameSlider.max = totalFrames;
         totalFramesEl.textContent = totalFrames;
+        reserveProgressReadouts();
         lottieAnimation.goToAndStop(0, true);
         updateFrameInfo();
       } catch (e) {
@@ -764,6 +834,7 @@ function createLottieAnimation(shouldAutoplay = null) {
     isPlaying = autoplay;
     updatePlayPauseButtonState();
     setPlaybackEnabled(true);
+    if (lottieContainer) lottieContainer.classList.add('has-animation');
     return true;
   } catch (error) {
     console.error('创建动画失败:', error);
@@ -781,6 +852,7 @@ function resetFrameInfo() {
     const max = Number(frameSlider.max) || 0;
     totalTimeEl.textContent = frameToTimeLabel(max);
   }
+  reserveProgressReadouts();
 }
 
 function updateFrameInfo() {
@@ -793,6 +865,7 @@ function updateFrameInfo() {
     const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
     totalTimeEl.textContent = frameToTimeLabel(max);
   }
+  reserveProgressReadouts();
 }
 
 function togglePlayPause() {
@@ -821,8 +894,15 @@ function togglePlayPause() {
   }
 }
 
+const PLAY_ICON = 'M5.5 5.5L18.5 12L5.5 18.5Z';
+const PAUSE_ICON = 'M5.5 5.5H10V18.5H5.5Z M14 5.5H18.5V18.5H14Z';
+
 function updatePlayPauseButtonState() {
-  playPauseBtn.textContent = isPlaying ? '暂停' : '播放';
+  const label = isPlaying ? '暂停' : '播放';
+  playPauseBtn.setAttribute('data-tip', label);
+  playPauseBtn.setAttribute('aria-label', label);
+  const path = playPauseBtn.querySelector('path');
+  if (path) path.setAttribute('d', isPlaying ? PAUSE_ICON : PLAY_ICON);
 }
 
 function stopAnimation() {

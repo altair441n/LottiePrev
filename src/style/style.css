@@ -75,6 +75,7 @@ body {
 
 .header-actions {
   display: flex;
+  align-items: center;
   gap: 10px;
 }
 
@@ -129,7 +130,7 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 20px;
+  padding: 20px 20px 10px;
   overflow: hidden;
 }
 
@@ -143,6 +144,13 @@ body {
   border: 1px solid var(--border-color);
   overflow: hidden;
   position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lottie-stage {
+  position: absolute;
+  inset: 0;
 }
 
 .lottie-container.drag-over {
@@ -169,30 +177,59 @@ body {
     linear-gradient(-45deg, transparent 75%, #3a3a3a 75%);
 }
 
+.preview-footer {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
 .animation-progress {
-  margin-top: 15px;
   display: flex;
   justify-content: center;
+  width: 100%;
 }
 
 .progress-container {
-  width: 70%;
-  max-width: 500px;
+  width: min(100%, 720px);
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  gap: 10px;
 }
 
-.progress-info {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+.progress-container input[type="range"] {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.progress-frames,
+.progress-time {
+  flex: 0 0 auto;
   color: var(--text-light);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.progress-time {
-  font-variant-numeric: tabular-nums;
+.progress-num {
+  display: inline-block;
+  text-align: right;
+}
+
+.progress-slot {
+  display: inline-grid;
+  vertical-align: bottom;
+}
+
+.progress-slot > * {
+  grid-area: 1 / 1;
+}
+
+.progress-sizer {
+  visibility: hidden;
 }
 
 /* 控制面板间距用 gap */
@@ -381,17 +418,102 @@ body {
 /* 播放控制按钮 */
 .playback-controls {
   display: flex;
-  gap: 10px;
-  margin-top: 0;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
 }
 
-.shortcut-hint {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.playback-tool {
+  width: 40px;
+  height: 40px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--primary-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.playback-tool svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.playback-tool:hover:not(:disabled) {
+  color: var(--primary-hover);
+  background: rgba(51, 191, 165, .12);
+}
+
+.playback-tool.is-stop {
+  color: var(--error-color);
+}
+
+.playback-tool.is-stop:hover:not(:disabled) {
+  color: #c0392b;
+  background: rgba(231, 76, 60, .12);
+}
+
+.playback-tool:disabled {
+  cursor: default;
+  filter: saturate(0.45);
+}
+
+.dark-mode .playback-tool:hover:not(:disabled) {
+  background: rgba(51, 191, 165, .16);
+}
+
+.dark-mode .playback-tool.is-stop:hover:not(:disabled) {
+  background: rgba(231, 76, 60, .2);
+}
+
+.hint-mark {
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
   color: var(--text-light);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: help;
+}
+
+.hint-mark svg {
+  width: 22px;
+  height: 22px;
+}
+
+.hint-mark:hover,
+.hint-mark:focus-visible {
+  color: var(--text-color);
+}
+
+.app-tip {
+  position: fixed;
+  z-index: 3000;
+  max-width: min(420px, calc(100vw - 16px));
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(33, 37, 41, .92);
+  color: #fff;
   font-size: 12px;
   line-height: 1.4;
+  white-space: pre-line;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.app-tip[hidden] {
+  display: none;
 }
 
 .file-actions {
@@ -687,6 +809,16 @@ body {
 }
 
 /* 预览区空态：字重 600，描边阴影提高棋盘格与彩底对比 */
+.lottie-container > .empty-state {
+  position: absolute;
+  inset: 0;
+  height: auto;
+}
+
+.lottie-container.has-animation > .empty-state {
+  display: none;
+}
+
 .lottie-container > .empty-state,
 .lottie-container > .empty-state p {
   font-weight: 600;

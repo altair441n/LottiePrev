@@ -4,6 +4,26 @@ const https = require('https');
 const http = require('http');
 
 const MAX_REDIRECTS = 5;
+const REQUEST_TIMEOUT_MS = 15000;
+
+function createFinish(resolve) {
+  let settled = false;
+  return (result) => {
+    if (settled) return;
+    settled = true;
+    resolve(result);
+  };
+}
+
+function armRequest(req, finish, fallbackMessage) {
+  req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+    req.destroy();
+    finish({ ok: false, message: 'timeout' });
+  });
+  req.on('error', (error) => {
+    finish({ ok: false, message: (error && error.message) || fallbackMessage });
+  });
+}
 
 let currentLottieData = null;
 let currentFilePath = null;
@@ -92,43 +112,45 @@ function fetchBinary(url) {
     }
 
     const client = parsed.protocol === 'https:' ? https : http;
+    const finish = createFinish(resolve);
     const req = client.get(url, (response) => {
       const status = response.statusCode || 0;
       if ([301, 302, 303, 307, 308].includes(status)) {
         const location = response.headers.location;
         response.resume();
         if (!location) {
-          resolve({ ok: false, message: `图片获取失败，状态码: ${status}` });
+          finish({ ok: false, message: `图片获取失败，状态码: ${status}` });
           return;
         }
         try {
-          resolve({ ok: false, redirect: new URL(location, url).href });
+          finish({ ok: false, redirect: new URL(location, url).href });
         } catch (e) {
-          resolve({ ok: false, message: '图片重定向地址无效' });
+          finish({ ok: false, message: '图片重定向地址无效' });
         }
         return;
       }
 
       if (status < 200 || status >= 300) {
         response.resume();
-        resolve({ ok: false, message: `图片获取失败，状态码: ${status}` });
+        finish({ ok: false, message: `图片获取失败，状态码: ${status}` });
         return;
       }
 
       const chunks = [];
       response.on('data', (chunk) => chunks.push(chunk));
       response.on('end', () => {
-        resolve({
+        finish({
           ok: true,
           buffer: Buffer.concat(chunks),
           contentType: response.headers['content-type']
         });
       });
+      response.on('error', (error) => {
+        finish({ ok: false, message: error.message || '图片网络请求失败' });
+      });
     });
 
-    req.on('error', (error) => {
-      resolve({ ok: false, message: error.message || '图片网络请求失败' });
-    });
+    armRequest(req, finish, '图片网络请求失败');
   });
 }
 
@@ -235,6 +257,7 @@ function requestOnce(url) {
     }
 
     const client = parsed.protocol === 'https:' ? https : http;
+    const finish = createFinish(resolve);
     const req = client.get(url, (response) => {
       const status = response.statusCode || 0;
 
@@ -242,20 +265,20 @@ function requestOnce(url) {
         const location = response.headers.location;
         response.resume();
         if (!location) {
-          resolve({ ok: false, message: `获取失败，状态码: ${status}` });
+          finish({ ok: false, message: `获取失败，状态码: ${status}` });
           return;
         }
         try {
-          resolve({ ok: false, redirect: new URL(location, url).href });
+          finish({ ok: false, redirect: new URL(location, url).href });
         } catch (e) {
-          resolve({ ok: false, message: '重定向地址无效' });
+          finish({ ok: false, message: '重定向地址无效' });
         }
         return;
       }
 
       if (status < 200 || status >= 300) {
         response.resume();
-        resolve({ ok: false, message: `获取失败，状态码: ${status}` });
+        finish({ ok: false, message: `获取失败，状态码: ${status}` });
         return;
       }
 
@@ -265,13 +288,14 @@ function requestOnce(url) {
         data += chunk;
       });
       response.on('end', () => {
-        resolve({ ok: true, data });
+        finish({ ok: true, data });
+      });
+      response.on('error', (error) => {
+        finish({ ok: false, message: error.message || '网络请求失败' });
       });
     });
 
-    req.on('error', (error) => {
-      resolve({ ok: false, message: error.message || '网络请求失败' });
-    });
+    armRequest(req, finish, '网络请求失败');
   });
 }
 
