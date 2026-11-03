@@ -568,13 +568,6 @@ function formatDuration(seconds) {
   return `${seconds.toFixed(1)}s`;
 }
 
-function reserveProgressReadouts() {
-  const frameSizer = document.querySelector('.progress-frames .progress-sizer');
-  const timeSizer = document.querySelector('.progress-time .progress-sizer');
-  if (frameSizer && totalFramesEl) frameSizer.textContent = totalFramesEl.textContent || '0';
-  if (timeSizer && totalTimeEl) timeSizer.textContent = totalTimeEl.textContent || '0.00s';
-}
-
 function displayFileInfo() {
   const infoResult = services.getLottieInfo();
   if (!infoResult.success) return;
@@ -586,7 +579,6 @@ function displayFileInfo() {
   frameSlider.max = totalFrames;
   resetFrameInfo();
   if (totalTimeEl) totalTimeEl.textContent = formatDuration(info.durationSec);
-  reserveProgressReadouts();
 
   const table = document.createElement('table');
   const rows = [
@@ -800,7 +792,6 @@ function createLottieAnimation(shouldAutoplay = null) {
         const totalFrames = lottieAnimation.getDuration(true);
         frameSlider.max = totalFrames;
         totalFramesEl.textContent = totalFrames;
-        reserveProgressReadouts();
         lottieAnimation.goToAndStop(0, true);
         updateFrameInfo();
       } catch (e) {
@@ -852,7 +843,6 @@ function resetFrameInfo() {
     const max = Number(frameSlider.max) || 0;
     totalTimeEl.textContent = frameToTimeLabel(max);
   }
-  reserveProgressReadouts();
 }
 
 function updateFrameInfo() {
@@ -865,7 +855,6 @@ function updateFrameInfo() {
     const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
     totalTimeEl.textContent = frameToTimeLabel(max);
   }
-  reserveProgressReadouts();
 }
 
 function togglePlayPause() {
