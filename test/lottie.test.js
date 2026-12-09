@@ -179,6 +179,39 @@ test('loadLottieFromUrl loads JSON, embeds valid remote images, and rejects bad 
     const aborted = await lottie.loadLottieFromUrl(`${srv.url}/slow.json`, { signal: controller.signal });
     assert.equal(aborted.success, false);
     assert.equal(aborted.aborted, true);
+
+    // 浏览器 fetch 遇 CORS 报错时自动回退到 Node 请求
+    const fallbackRes = await lottie.loadLottieFromUrl(`${srv.url}/anim.json`, {
+      fetchImpl: async () => {
+        throw new TypeError('Failed to fetch');
+      }
+    });
+    assert.equal(fallbackRes.success, true);
+    assert.equal(fallbackRes.data.assets[0].e, 1);
+
+    // 浏览器 fetch 正常返回时直接生效并校验体积上限
+    const mockBody = JSON.stringify(makeValidLottie());
+    const fetchOk = await lottie.loadLottieFromUrl('https://example.com/mock.json', {
+      fetchImpl: async (u) => ({
+        status: 200,
+        url: u,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        arrayBuffer: async () => Buffer.from(mockBody)
+      })
+    });
+    assert.equal(fetchOk.success, true);
+
+    const fetchTooLarge = await lottie.loadLottieFromUrl('https://example.com/mock.json', {
+      maxJsonBytes: 10,
+      fetchImpl: async (u) => ({
+        status: 200,
+        url: u,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        arrayBuffer: async () => Buffer.from(mockBody)
+      })
+    });
+    assert.equal(fetchTooLarge.success, false);
+    assert.match(fetchTooLarge.message, /超出限制/);
   } finally {
     await srv.close();
   }

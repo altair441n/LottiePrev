@@ -20,6 +20,7 @@ const {
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 15000;
 const EMBED_TOTAL_TIMEOUT_MS = 30000;
+const USER_AGENT = 'LottiePrev';
 
 function isLottieJson(jsonData) {
   return !!(
@@ -123,7 +124,255 @@ function embedLocalImageAssets(jsonData, jsonFilePath, options = {}) {
   return { data, missing };
 }
 
-function requestBufferOnce(url, options = {}) {
+function getBrowserFetch(options) {
+  if (options && typeof options.fetchImpl === 'function') {
+    return options.fetchImpl;
+  }
+  if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+    return window.fetch.bind(window);
+  }
+  return null;
+}
+
+function isBypassedByNoProxy(hostname) {
+  const raw = process.env.NO_PROXY || process.env.no_proxy || '';
+  if (!raw) return false;
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+
+  const entries = raw.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
+  for (const entry of entries) {
+    if (entry === '*') return true;
+    const rule = entry.replace(/:\d+$/, '').replace(/^\*/, '');
+    if (!rule) continue;
+    if (rule.startsWith('.')) {
+      if (host.endsWith(rule) || host === rule.slice(1)) return true;
+    } else if (host === rule || host.endsWith(`.${rule}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getEnvProxyForUrl(parsedUrl) {
+  if (!parsedUrl || isBypassedByNoProxy(parsedUrl.hostname)) return null;
+  const raw = parsedUrl.protocol === 'https:'
+    ? (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy)
+    : (process.env.HTTP_PROXY || process.env.http_proxy);
+  if (!raw) return null;
+  try {
+    const proxy = new URL(raw.trim());
+    if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') return null;
+    if (!proxy.hostname) return null;
+    return proxy;
+  } catch (e) {
+    return null;
+  }
+}
+
+function proxyAuthHeader(proxyUrl) {
+  if (!proxyUrl || (!proxyUrl.username && !proxyUrl.password)) return null;
+  const user = decodeURIComponent(proxyUrl.username || '');
+  const pass = decodeURIComponent(proxyUrl.password || '');
+  return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+}
+
+/**
+ * 优先走浏览器 fetch 以自动继承 macOS / Windows 系统代理与 uTools 代理；
+ * 仅在遇到 CORS 或网络层拒绝时标记 retryWithNode 交由 Node 兜底。
+ */
+async function requestBufferViaFetch(url, options = {}) {
+  const fetchImpl = getBrowserFetch(options);
+  if (!fetchImpl) return null;
+
+  const maxBytes = options.maxBytes || MAX_REMOTE_JSON_BYTES;
+  const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
+  const externalSignal = options.signal || null;
+
+  if (externalSignal && externalSignal.aborted) {
+    return { ok: false, aborted: true, message: '请求已取消' };
+  }
+
+  const checked = validateHttpUrl(url);
+  if (!checked.ok) {
+    return { ok: false, message: checked.message };
+  }
+
+  const localController = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => localController.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    localController.abort();
+  }, timeoutMs);
+
+  try {
+    const response = await fetchImpl(checked.url, {
+      method: 'GET',
+      credentials: 'omit',
+      redirect: 'follow',
+      signal: localController.signal
+    });
+
+    const finalUrl = response.url || checked.url;
+    const checkedFinal = validateHttpUrl(finalUrl);
+    if (!checkedFinal.ok) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        response.body.cancel().catch(() => {});
+      }
+      return { ok: false, message: '重定向地址协议不受支持' };
+    }
+
+    const status = response.status || 0;
+    if (status < 200 || status >= 300) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        response.body.cancel().catch(() => {});
+      }
+      return { ok: false, message: `获取失败，状态码: ${status}` };
+    }
+
+    const contentLengthHeader = response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('content-length')
+      : null;
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        response.body.cancel().catch(() => {});
+      }
+      return { ok: false, message: '文件体积超出限制' };
+    }
+
+    const contentType = response.headers && typeof response.headers.get === 'function'
+      ? (response.headers.get('content-type') || '')
+      : '';
+
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let totalBytes = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          reader.cancel().catch(() => {});
+          return { ok: false, message: '文件体积超出限制' };
+        }
+        chunks.push(buf);
+      }
+
+      return {
+        ok: true,
+        buffer: Buffer.concat(chunks, totalBytes),
+        contentType,
+        finalUrl: checkedFinal.url
+      };
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > maxBytes) {
+      return { ok: false, message: '文件体积超出限制' };
+    }
+    return {
+      ok: true,
+      buffer: Buffer.from(arrayBuffer),
+      contentType,
+      finalUrl: checkedFinal.url
+    };
+  } catch (error) {
+    if (externalSignal && externalSignal.aborted) {
+      return { ok: false, aborted: true, message: '请求已取消' };
+    }
+    if (timedOut) {
+      return { ok: false, message: 'timeout' };
+    }
+    return {
+      ok: false,
+      retryWithNode: true,
+      message: (error && error.message) || '网络请求失败'
+    };
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+function handleNodeResponse(response, currentUrl, maxBytes, req, finish) {
+  const status = response.statusCode || 0;
+
+  if ([301, 302, 303, 307, 308].includes(status)) {
+    const location = response.headers.location;
+    response.resume();
+    if (!location) {
+      finish({ ok: false, message: `获取失败，状态码: ${status}` });
+      return;
+    }
+    try {
+      const nextUrl = new URL(location, currentUrl).href;
+      const nextChecked = validateHttpUrl(nextUrl);
+      if (!nextChecked.ok) {
+        finish({ ok: false, message: '重定向地址协议不受支持' });
+        return;
+      }
+      finish({ ok: false, redirect: nextChecked.url });
+    } catch (e) {
+      finish({ ok: false, message: '重定向地址无效' });
+    }
+    return;
+  }
+
+  if (status < 200 || status >= 300) {
+    response.resume();
+    finish({ ok: false, message: `获取失败，状态码: ${status}` });
+    return;
+  }
+
+  const contentLength = Number(response.headers['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    response.destroy();
+    if (req) req.destroy();
+    finish({ ok: false, message: '文件体积超出限制' });
+    return;
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+
+  response.on('data', (chunk) => {
+    totalBytes += chunk.length;
+    if (totalBytes > maxBytes) {
+      response.destroy();
+      if (req) req.destroy();
+      finish({ ok: false, message: '文件体积超出限制' });
+      return;
+    }
+    chunks.push(chunk);
+  });
+
+  response.on('end', () => {
+    finish({
+      ok: true,
+      buffer: Buffer.concat(chunks, totalBytes),
+      contentType: response.headers['content-type'] || ''
+    });
+  });
+
+  response.on('error', (error) => {
+    finish({ ok: false, message: (error && error.message) || '网络请求失败' });
+  });
+}
+
+function requestBufferOnceNode(url, options = {}) {
   const maxBytes = options.maxBytes || MAX_REMOTE_JSON_BYTES;
   const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
   const signal = options.signal || null;
@@ -140,9 +389,10 @@ function requestBufferOnce(url, options = {}) {
       return;
     }
 
-    const client = checked.parsed.protocol === 'https:' ? https : http;
     let settled = false;
-    let req = null;
+    let activeReq = null;
+    let proxyReq = null;
+    let tunnelSocket = null;
     let hardTimer = null;
 
     const cleanup = () => {
@@ -155,6 +405,12 @@ function requestBufferOnce(url, options = {}) {
       }
     };
 
+    const destroyAll = () => {
+      if (activeReq) activeReq.destroy();
+      if (proxyReq) proxyReq.destroy();
+      if (tunnelSocket) tunnelSocket.destroy();
+    };
+
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -163,7 +419,7 @@ function requestBufferOnce(url, options = {}) {
     };
 
     const onAbort = () => {
-      if (req) req.destroy();
+      destroyAll();
       finish({ ok: false, aborted: true, message: '请求已取消' });
     };
 
@@ -171,94 +427,125 @@ function requestBufferOnce(url, options = {}) {
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    req = client.get(checked.url, (response) => {
-      const status = response.statusCode || 0;
-
-      if ([301, 302, 303, 307, 308].includes(status)) {
-        const location = response.headers.location;
-        response.resume();
-        if (!location) {
-          finish({ ok: false, message: `获取失败，状态码: ${status}` });
-          return;
-        }
-        try {
-          const nextUrl = new URL(location, checked.url).href;
-          const nextChecked = validateHttpUrl(nextUrl);
-          if (!nextChecked.ok) {
-            finish({ ok: false, message: '重定向地址协议不受支持' });
-            return;
-          }
-          finish({ ok: false, redirect: nextChecked.url });
-        } catch (e) {
-          finish({ ok: false, message: '重定向地址无效' });
-        }
-        return;
-      }
-
-      if (status < 200 || status >= 300) {
-        response.resume();
-        finish({ ok: false, message: `获取失败，状态码: ${status}` });
-        return;
-      }
-
-      const contentLength = Number(response.headers['content-length']);
-      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-        response.destroy();
-        req.destroy();
-        finish({ ok: false, message: '文件体积超出限制' });
-        return;
-      }
-
-      const chunks = [];
-      let totalBytes = 0;
-
-      response.on('data', (chunk) => {
-        totalBytes += chunk.length;
-        if (totalBytes > maxBytes) {
-          response.destroy();
-          req.destroy();
-          finish({ ok: false, message: '文件体积超出限制' });
-          return;
-        }
-        chunks.push(chunk);
-      });
-
-      response.on('end', () => {
-        if (settled) return;
-        finish({
-          ok: true,
-          buffer: Buffer.concat(chunks, totalBytes),
-          contentType: response.headers['content-type'] || ''
-        });
-      });
-
-      response.on('error', (error) => {
-        finish({ ok: false, message: (error && error.message) || '网络请求失败' });
-      });
-    });
-
     hardTimer = setTimeout(() => {
-      if (req) req.destroy();
+      destroyAll();
       finish({ ok: false, message: 'timeout' });
     }, timeoutMs);
 
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
+    const parsed = checked.parsed;
+    const proxy = getEnvProxyForUrl(parsed);
+    const baseHeaders = { 'User-Agent': USER_AGENT };
+
+    if (proxy && parsed.protocol === 'https:') {
+      const targetPort = Number(parsed.port) || 443;
+      const targetAuthority = `${parsed.hostname}:${targetPort}`;
+      const connectHeaders = {
+        Host: targetAuthority,
+        'Proxy-Connection': 'Keep-Alive'
+      };
+      const auth = proxyAuthHeader(proxy);
+      if (auth) connectHeaders['Proxy-Authorization'] = auth;
+
+      const proxyClient = proxy.protocol === 'https:' ? https : http;
+      proxyReq = proxyClient.request({
+        host: proxy.hostname,
+        port: Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80),
+        method: 'CONNECT',
+        path: targetAuthority,
+        headers: connectHeaders
+      });
+
+      proxyReq.on('connect', (proxyRes, socket) => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+        if (proxyRes.statusCode !== 200) {
+          socket.destroy();
+          finish({ ok: false, message: `代理连接失败，状态码: ${proxyRes.statusCode || 0}` });
+          return;
+        }
+        tunnelSocket = socket;
+
+        activeReq = https.get(
+          {
+            hostname: parsed.hostname,
+            port: targetPort,
+            servername: parsed.hostname,
+            path: `${parsed.pathname}${parsed.search}`,
+            headers: { ...baseHeaders, Connection: 'close' },
+            socket,
+            agent: false
+          },
+          (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish)
+        );
+
+        activeReq.setTimeout(timeoutMs, () => {
+          destroyAll();
+          finish({ ok: false, message: 'timeout' });
+        });
+        activeReq.on('error', (error) => {
+          finish({ ok: false, message: (error && error.message) || '网络请求失败' });
+        });
+      });
+
+      proxyReq.setTimeout(timeoutMs, () => {
+        destroyAll();
+        finish({ ok: false, message: 'timeout' });
+      });
+      proxyReq.on('error', (error) => {
+        finish({ ok: false, message: (error && error.message) || '代理连接失败' });
+      });
+      proxyReq.end();
+      return;
+    }
+
+    if (proxy && parsed.protocol === 'http:') {
+      const headers = { ...baseHeaders, Host: parsed.host };
+      const auth = proxyAuthHeader(proxy);
+      if (auth) headers['Proxy-Authorization'] = auth;
+
+      const proxyClient = proxy.protocol === 'https:' ? https : http;
+      activeReq = proxyClient.get(
+        {
+          host: proxy.hostname,
+          port: Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80),
+          path: checked.url,
+          headers
+        },
+        (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish)
+      );
+    } else {
+      const client = parsed.protocol === 'https:' ? https : http;
+      activeReq = client.get(
+        checked.url,
+        { headers: baseHeaders },
+        (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish)
+      );
+    }
+
+    activeReq.setTimeout(timeoutMs, () => {
+      destroyAll();
       finish({ ok: false, message: 'timeout' });
     });
 
-    req.on('error', (error) => {
+    activeReq.on('error', (error) => {
       finish({ ok: false, message: (error && error.message) || '网络请求失败' });
     });
   });
 }
 
 async function requestBufferFollow(url, options = {}) {
+  const fetchResult = await requestBufferViaFetch(url, options);
+  if (fetchResult && !fetchResult.retryWithNode) {
+    return fetchResult;
+  }
+
   const maxRedirects = options.maxRedirects != null ? options.maxRedirects : MAX_REDIRECTS;
   let current = url;
 
   for (let i = 0; i <= maxRedirects; i++) {
-    const result = await requestBufferOnce(current, options);
+    const result = await requestBufferOnceNode(current, options);
     if (result.redirect) {
       if (i === maxRedirects) {
         return { ok: false, message: '重定向过多' };
@@ -342,7 +629,8 @@ async function embedRemoteImageAssets(jsonData, jsonUrl, options = {}) {
     const result = await requestBufferFollow(checkedImageUrl.url, {
       maxBytes: Math.min(maxImageBytes, Math.max(1, maxTotalBytes - totalEmbedded)),
       timeoutMs: perAssetTimeout,
-      signal
+      signal,
+      fetchImpl: options.fetchImpl
     });
 
     if (result.aborted) {
@@ -434,7 +722,8 @@ async function loadLottieFromUrl(url, options = {}) {
   const result = await requestBufferFollow(checked.url, {
     maxBytes: maxJsonBytes,
     timeoutMs: options.timeoutMs || REQUEST_TIMEOUT_MS,
-    signal: options.signal || null
+    signal: options.signal || null,
+    fetchImpl: options.fetchImpl
   });
 
   if (result.aborted) {
@@ -483,6 +772,7 @@ module.exports = {
   EMBED_TOTAL_TIMEOUT_MS,
   isLottieJson,
   needsExternalImage,
+  isBypassedByNoProxy,
   embedLocalImageAssets,
   embedRemoteImageAssets,
   loadLottieFile,

@@ -17,9 +17,15 @@
       return '无法解析域名，请检查网络或 URL';
     }
     if (/ECONNREFUSED/i.test(raw)) return '连接被拒绝，目标服务可能未开启';
+    if (/ECONNRESET|ECONNABORTED|socket hang up/i.test(raw)) {
+      return '连接被重置，请检查网络或代理设置';
+    }
     if (/ETIMEDOUT|ESOCKETTIMEDOUT|timeout/i.test(raw)) return '连接超时，请稍后重试';
     if (/ENETUNREACH|EHOSTUNREACH|network is unreachable/i.test(raw)) {
       return '网络不可达，请检查网络连接';
+    }
+    if (/Failed to fetch/i.test(raw)) {
+      return '网络请求失败，请检查网络连接或代理设置';
     }
     if (/certificate|CERT_|SSL|TLS|UNABLE_TO_VERIFY/i.test(raw)) {
       return 'HTTPS 证书校验失败';

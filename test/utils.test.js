@@ -66,6 +66,8 @@ test('ui formatting and extractLottieInfo handle edge cases cleanly', () => {
   assert.equal(ui.formatDuration(NaN), '0.00s');
 
   assert.match(ui.formatLoadError('ENOTFOUND example.com'), /无法解析域名/);
+  assert.match(ui.formatLoadError('read ECONNRESET'), /连接被重置/);
+  assert.match(ui.formatLoadError('Failed to fetch'), /网络请求失败/);
   assert.match(ui.formatLoadError('文件体积超出限制'), /超出安全限制/);
   assert.match(ui.formatLoadError('仅支持 http 或 https 链接'), /仅支持 http 或 https/);
 
