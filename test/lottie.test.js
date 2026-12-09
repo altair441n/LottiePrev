@@ -1,0 +1,185 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+
+const lottie = require('../src/script/lottie.js');
+
+const SAMPLE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+
+function makeValidLottie(extra = {}) {
+  return {
+    v: '5.9.6',
+    fr: 30,
+    ip: 0,
+    op: 60,
+    w: 200,
+    h: 200,
+    layers: [],
+    assets: [],
+    ...extra
+  };
+}
+
+function startServer(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        url: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => server.close(r))
+      });
+    });
+  });
+}
+
+test('loadLottieFile embeds sibling images, blocks traversal, and preserves remote asset URLs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lottieprev-file-'));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lottieprev-outside-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'images'));
+    fs.writeFileSync(path.join(tmpDir, 'images', 'ok.png'), SAMPLE_PNG);
+    fs.writeFileSync(path.join(outsideDir, 'leak.png'), SAMPLE_PNG);
+
+    const jsonPath = path.join(tmpDir, 'anim.json');
+    const data = makeValidLottie({
+      assets: [
+        { id: 'img_ok', u: 'images/', p: 'ok.png', e: 0 },
+        { id: 'img_escape', u: '../', p: `${path.basename(outsideDir)}/leak.png`, e: 0 },
+        { id: 'img_remote', u: 'https://cdn.example.com/img/', p: 'r.png', e: 0 },
+        { id: 'img_file_scheme', u: '', p: 'file:///etc/passwd', e: 0 }
+      ]
+    });
+    fs.writeFileSync(jsonPath, JSON.stringify(data));
+
+    const res = lottie.loadLottieFile(jsonPath);
+    assert.equal(res.success, true);
+    assert.equal(res.data.assets[0].e, 1);
+    assert.ok(res.data.assets[0].p.startsWith('data:image/png;base64,'));
+    assert.equal(res.data.assets[1].p, '');
+    assert.equal(res.data.assets[2].u, 'https://cdn.example.com/img/');
+    assert.equal(res.data.assets[2].p, 'r.png');
+    assert.equal(res.data.assets[3].p, '');
+    assert.equal(res.missingAssets.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('loadLottieFile rejects directory, oversized file, invalid JSON, and non-Lottie JSON', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lottieprev-bad-'));
+  try {
+    const dirJson = path.join(tmpDir, 'folder.json');
+    fs.mkdirSync(dirJson);
+    assert.equal(lottie.loadLottieFile(dirJson).code, 'NOT_FILE');
+
+    const badJson = path.join(tmpDir, 'broken.json');
+    fs.writeFileSync(badJson, '{broken');
+    assert.equal(lottie.loadLottieFile(badJson).code, 'INVALID_JSON');
+
+    const notLottie = path.join(tmpDir, 'plain.json');
+    fs.writeFileSync(notLottie, JSON.stringify({ hello: 'world' }));
+    assert.equal(lottie.loadLottieFile(notLottie).code, 'NOT_LOTTIE');
+
+    const bigJson = path.join(tmpDir, 'big.json');
+    fs.writeFileSync(bigJson, JSON.stringify(makeValidLottie()));
+    assert.equal(lottie.loadLottieFile(bigJson, { maxJsonBytes: 10 }).code, 'TOO_LARGE');
+
+    const bomJson = path.join(tmpDir, 'bom.json');
+    fs.writeFileSync(bomJson, `\uFEFF${JSON.stringify(makeValidLottie())}`);
+    assert.equal(lottie.loadLottieFile(bomJson).success, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('loadLottieFromUrl loads JSON, embeds valid remote images, and rejects bad MIME/protocol/size/abort', async () => {
+  const srv = await startServer((req, res) => {
+    if (req.url === '/anim.json') {
+      const payload = makeValidLottie({
+        assets: [
+          { id: 'img_ok', u: 'images/', p: 'ok.png', e: 0 },
+          { id: 'img_html', u: 'images/', p: 'evil.png', e: 0 }
+        ]
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(payload));
+      return;
+    }
+    if (req.url === '/images/ok.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(SAMPLE_PNG);
+      return;
+    }
+    if (req.url === '/images/evil.png') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html>not an image</html>');
+      return;
+    }
+    if (req.url === '/redirect-good') {
+      res.writeHead(302, { Location: '/anim.json' });
+      res.end();
+      return;
+    }
+    if (req.url === '/redirect-file') {
+      res.writeHead(302, { Location: 'file:///etc/passwd' });
+      res.end();
+      return;
+    }
+    if (req.url === '/huge.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('x'.repeat(2048));
+      return;
+    }
+    if (req.url === '/slow.json') {
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(makeValidLottie()));
+        }
+      }, 400);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const ok = await lottie.loadLottieFromUrl(`${srv.url}/redirect-good`);
+    assert.equal(ok.success, true);
+    assert.equal(ok.data.assets[0].e, 1);
+    assert.ok(ok.data.assets[0].p.startsWith('data:image/png;base64,'));
+    assert.equal(ok.data.assets[1].p, '');
+    assert.deepEqual(ok.missingAssets, ['images/evil.png']);
+
+    const badProto = await lottie.loadLottieFromUrl('file:///etc/passwd');
+    assert.equal(badProto.success, false);
+
+    const badRedirect = await lottie.loadLottieFromUrl(`${srv.url}/redirect-file`);
+    assert.equal(badRedirect.success, false);
+    assert.match(badRedirect.message, /协议/);
+
+    const huge = await lottie.loadLottieFromUrl(`${srv.url}/huge.json`, { maxJsonBytes: 512 });
+    assert.equal(huge.success, false);
+    assert.match(huge.message, /超出限制/);
+
+    const timedOut = await lottie.loadLottieFromUrl(`${srv.url}/slow.json`, { timeoutMs: 60 });
+    assert.equal(timedOut.success, false);
+    assert.equal(timedOut.message, 'timeout');
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 40);
+    const aborted = await lottie.loadLottieFromUrl(`${srv.url}/slow.json`, { signal: controller.signal });
+    assert.equal(aborted.success, false);
+    assert.equal(aborted.aborted, true);
+  } finally {
+    await srv.close();
+  }
+});

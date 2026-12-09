@@ -1,13 +1,19 @@
 let services;
+const ui = window.LottiePrevUI;
 
+const MAX_FALLBACK_DROP_BYTES = 20 * 1024 * 1024;
+
+let darkMode = null;
 let lottieAnimation = null;
 let animationData = null;
+let currentMissingAssets = [];
 let isPlaying = false;
+let pausedByPluginOut = false;
 let hasCompleted = false;
 let isBusy = false;
 let loadSeq = 0;
-let pendingPluginEnter = null;
-let pluginReady = false;
+let animationUserInteracted = false;
+let isDraggingSlider = false;
 let sliderWasPlaying = false;
 let currentSource = { type: null, path: null, url: null, name: null };
 
@@ -21,7 +27,6 @@ let currentSettings = {
 const lottieContainer = document.getElementById('lottieContainer');
 const lottieStage = document.getElementById('lottieStage');
 const fileInfoContent = document.getElementById('fileInfoContent');
-const mainContent = document.getElementById('mainContent');
 const recentPage = document.getElementById('recentPage');
 const recentBtn = document.getElementById('recentBtn');
 const recentBackBtn = document.getElementById('recentBackBtn');
@@ -52,11 +57,27 @@ function isJsonPath(nameOrPath) {
   return typeof nameOrPath === 'string' && /\.json$/i.test(nameOrPath);
 }
 
+function isHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname;
+  } catch (e) {
+    return false;
+  }
+}
+
 function isMacPlatform() {
-  if (typeof utools !== 'undefined' && typeof utools.isMacOS === 'function') {
-    return utools.isMacOS();
+  if (services && typeof services.isMacOS === 'function') {
+    return services.isMacOS();
   }
   return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+}
+
+function cloneForLottie(data) {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(data);
+  }
+  return JSON.parse(JSON.stringify(data));
 }
 
 function updateShortcutHint() {
@@ -103,7 +124,9 @@ function placeTip(host) {
   const tipRect = node.getBoundingClientRect();
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - tipRect.width - 8));
   let top = rect.bottom + 6;
-  if (top + tipRect.height > window.innerHeight - 8) top = Math.max(8, rect.top - tipRect.height - 6);
+  if (top + tipRect.height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - tipRect.height - 6);
+  }
   node.style.left = `${left}px`;
   node.style.top = `${top}px`;
 }
@@ -123,6 +146,11 @@ function bindAppTips() {
       if (tipTarget === host) placeTip(host);
     }, TIP_DELAY);
   });
+
+  document.addEventListener('mouseleave', hideTip);
+  document.addEventListener('mousedown', hideTip);
+  document.addEventListener('keydown', hideTip);
+  window.addEventListener('blur', hideTip);
 }
 
 function isTransparentBg(color) {
@@ -146,7 +174,7 @@ function shouldUseLightEmptyHint(color) {
 }
 
 function persistSettings() {
-  services.saveSettings(currentSettings);
+  if (services) services.saveSettings(currentSettings);
 }
 
 function setBusy(busy) {
@@ -163,92 +191,110 @@ function setPlaybackEnabled(enabled) {
   frameSlider.disabled = !enabled;
 }
 
+function clearLottieStage() {
+  if (lottieStage) lottieStage.replaceChildren();
+}
+
 function destroyCurrentAnimation() {
   if (lottieContainer) lottieContainer.classList.remove('has-animation');
-  if (!lottieAnimation) return;
-  try {
-    lottieAnimation.stop();
-    lottieAnimation.destroy();
-  } catch (e) {
-    console.error('清理动画失败:', e);
+  if (lottieAnimation) {
+    try {
+      lottieAnimation.stop();
+      lottieAnimation.destroy();
+    } catch (e) {
+      console.error('清理动画失败:', e);
+    }
+    lottieAnimation = null;
   }
-  lottieAnimation = null;
+  clearLottieStage();
   isPlaying = false;
+  pausedByPluginOut = false;
   hasCompleted = false;
+  if (isDraggingSlider) {
+    isDraggingSlider = false;
+    window.removeEventListener('pointerup', handleSliderPointerUp);
+    window.removeEventListener('pointercancel', handleSliderPointerUp);
+  }
+  sliderWasPlaying = false;
+  updatePlayPauseButtonState();
+}
+
+function resetPreviewState() {
+  destroyCurrentAnimation();
+  animationData = null;
+  currentMissingAssets = [];
+  currentSource = { type: null, path: null, url: null, name: null };
+  setPlaybackEnabled(false);
+  frameSlider.max = 0;
+  totalFramesEl.textContent = '0';
+  resetFrameInfo();
+  const empty = document.createElement('p');
+  empty.className = 'empty-state';
+  empty.textContent = '未加载文件';
+  fileInfoContent.replaceChildren(empty);
 }
 
 function beginLoad(message) {
   const seq = ++loadSeq;
-  destroyCurrentAnimation();
-  setPlaybackEnabled(false);
   setBusy(true);
-  services.showLoading(message);
+  ui.showLoading(message);
   return seq;
 }
 
 function finishLoad(seq) {
   if (seq !== loadSeq) return false;
   setBusy(false);
-  services.removeLoading();
+  ui.removeLoading();
   return true;
-}
-
-function clearLottieStage() {
-  if (lottieStage) lottieStage.innerHTML = '';
-}
-
-function scheduleAfterLoad(seq, autoplay) {
-  // 容器清空后再挂载，与上一次 SVG 错开同一帧
-  setTimeout(() => {
-    if (seq !== loadSeq) return;
-    clearLottieStage();
-    createLottieAnimation(false);
-    if (!lottieAnimation || seq !== loadSeq) return;
-
-    lottieAnimation.goToAndStop(0, true);
-    if (autoplay) {
-      setTimeout(() => {
-        if (seq !== loadSeq || !lottieAnimation) return;
-        lottieAnimation.play();
-        isPlaying = true;
-        updatePlayPauseButtonState();
-      }, 100);
-    }
-  }, 50);
 }
 
 function warnMissingAssets(missing) {
   if (!missing || !missing.length) return;
   const preview = missing.slice(0, 3).join('、');
   const more = missing.length > 3 ? ` 等 ${missing.length} 个` : '';
-  services.showToast(`缺少外部图片: ${preview}${more}`);
+  ui.showToast(`缺少外部图片: ${preview}${more}`);
+}
+
+function applyLoadedAnimation(seq, data, source, missingAssets) {
+  if (seq !== loadSeq) return false;
+  animationData = data;
+  currentSource = source;
+  currentMissingAssets = Array.isArray(missingAssets) ? missingAssets.slice() : [];
+  displayFileInfo();
+  warnMissingAssets(currentMissingAssets);
+  const created = createLottieAnimation(seq, currentSettings.autoplay);
+  if (recentPage && !recentPage.hidden) {
+    renderRecentFiles();
+  }
+  return created;
 }
 
 document.addEventListener('DOMContentLoaded', init);
 
 function init() {
   services = window.services;
-  services.initDarkMode();
-  currentSettings = services.loadSettings();
+  darkMode = ui.createDarkModeController(() => (services ? services.isDarkColors() : null));
+  darkMode.init();
+  currentSettings = services ? services.loadSettings() : currentSettings;
   syncUIWithSettings();
   setPlaybackEnabled(false);
   updateShortcutHint();
   bindAppTips();
   setupEventListeners();
   setupDropZone();
-  renderRecentFiles();
-  pluginReady = true;
-  if (pendingPluginEnter) {
-    const enter = pendingPluginEnter;
-    pendingPluginEnter = null;
-    handlePluginEnter(enter);
+
+  if (services && typeof services.onPluginEnter === 'function') {
+    services.onPluginEnter(handlePluginEnter);
+  }
+  if (services && typeof services.onPluginOut === 'function') {
+    services.onPluginOut(handlePluginOut);
   }
 }
 
 function setupEventListeners() {
   openFileBtn.addEventListener('click', handleOpenFile);
   openUrlBtn.addEventListener('click', showUrlInputModal);
-  loadUrlBtn.addEventListener('click', handleLoadUrl);
+  loadUrlBtn.addEventListener('click', () => handleLoadUrl());
   cancelUrlBtn.addEventListener('click', hideUrlInputModal);
   urlInputModal.addEventListener('click', (e) => {
     if (e.target === urlInputModal) hideUrlInputModal();
@@ -258,6 +304,9 @@ function setupEventListeners() {
     if (e.key === 'Enter' && urlInputModal.classList.contains('active')) {
       e.preventDefault();
       handleLoadUrl();
+    } else if (e.key === 'Escape' && urlInputModal.classList.contains('active')) {
+      e.preventDefault();
+      hideUrlInputModal();
     }
   });
 
@@ -270,7 +319,7 @@ function setupEventListeners() {
 
   speedRange.addEventListener('input', updateSpeed);
   speedRange.addEventListener('change', () => {
-    speedValue.textContent = `${parseFloat(speedRange.value).toFixed(1)}x`;
+    updateSpeed();
     persistSettings();
   });
   loopToggle.addEventListener('change', updateLoop);
@@ -285,24 +334,11 @@ function setupEventListeners() {
     });
   });
 
-  // 自定义色：透明 color input 叠在色块上，打开系统取色器
-
-  speedRange.addEventListener('input', function () {
-    let val = parseFloat(speedRange.value);
-    for (let snap = 0.5; snap <= 3.0; snap += 0.5) {
-      if (Math.abs(val - snap) < 0.08) {
-        speedRange.value = snap.toFixed(1);
-        break;
-      }
-    }
-    speedValue.textContent = `${parseFloat(speedRange.value).toFixed(1)}x`;
-  });
-
   if (clearRecentBtn) {
     clearRecentBtn.addEventListener('click', () => {
       services.clearRecentFiles();
       renderRecentFiles();
-      services.showToast('已清空最近打开');
+      ui.showToast('已清空最近打开');
     });
   }
 
@@ -311,9 +347,9 @@ function setupEventListeners() {
       const result = services.clearMissingRecentFiles();
       renderRecentFiles();
       if (result.removed > 0) {
-        services.showToast(`已清除 ${result.removed} 个失效文件`);
+        ui.showToast(`已清除 ${result.removed} 个失效文件`);
       } else {
-        services.showToast('没有失效文件');
+        ui.showToast('没有失效文件');
       }
     });
   }
@@ -347,16 +383,24 @@ function handleKeyboardShortcut(e) {
     }
     return;
   }
-  if (urlInputModal.classList.contains('active')) return;
+  if (urlInputModal.classList.contains('active')) {
+    if (e.code === 'Escape' && !isBusy) {
+      e.preventDefault();
+      hideUrlInputModal();
+    }
+    return;
+  }
   const tag = (e.target && e.target.tagName) || '';
-  // 文本输入框保留系统按键；range/checkbox 上的空格与方向键走预览快捷键
-  if (tag === 'TEXTAREA' || e.target.isContentEditable) return;
+  if (tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
   if (tag === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
 
   if (e.code === 'Space') {
     e.preventDefault();
     if (!lottieAnimation || isBusy) return;
     togglePlayPause();
+    return;
+  }
+  if (e.target === speedRange && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
     return;
   }
   if (e.code === 'ArrowLeft') {
@@ -382,87 +426,231 @@ function getFrameRate() {
 function frameToTimeLabel(frame) {
   const fr = getFrameRate();
   if (!fr) return '0.00s';
-  return formatDuration(frame / fr);
+  return ui.formatDuration(frame / fr);
+}
+
+function getLastFrameIndex() {
+  if (lottieAnimation) {
+    const total = Math.round(lottieAnimation.getDuration(true) || lottieAnimation.totalFrames || 0);
+    return Math.max(0, total - 1);
+  }
+  return Math.max(0, Math.round(Number(frameSlider.max) || 0));
+}
+
+function getTotalDurationSec() {
+  const fr = getFrameRate();
+  if (!fr || !animationData) return 0;
+  const start = Number.isFinite(Number(animationData.ip)) ? Number(animationData.ip) : 0;
+  const end = Number.isFinite(Number(animationData.op)) ? Number(animationData.op) : 0;
+  return Math.max(0, end - start) / fr;
 }
 
 function goToFrameEdge(edge) {
   if (!lottieAnimation) return;
+  animationUserInteracted = true;
+  pausedByPluginOut = false;
   if (isPlaying) {
     lottieAnimation.pause();
     isPlaying = false;
     updatePlayPauseButtonState();
   }
-  const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
+  const max = getLastFrameIndex();
   const target = edge === 'end' ? max : 0;
   lottieAnimation.goToAndStop(target, true);
-  hasCompleted = edge === 'end';
+  hasCompleted = edge === 'end' && max > 0;
   updateFrameInfo();
 }
 
 function stepFrame(delta) {
   if (!lottieAnimation) return;
+  animationUserInteracted = true;
+  pausedByPluginOut = false;
   if (isPlaying) {
     lottieAnimation.pause();
     isPlaying = false;
     updatePlayPauseButtonState();
   }
-  const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
+  const max = getLastFrameIndex();
   const current = Math.round(lottieAnimation.currentFrame || 0);
   const next = Math.max(0, Math.min(max, current + delta));
   lottieAnimation.goToAndStop(next, true);
-  hasCompleted = next >= max;
+  hasCompleted = max > 0 && next >= max;
   updateFrameInfo();
 }
 
 function handleSliderPointerDown() {
   if (!lottieAnimation) return;
+  animationUserInteracted = true;
+  pausedByPluginOut = false;
+  isDraggingSlider = true;
   sliderWasPlaying = isPlaying;
   if (sliderWasPlaying) {
     lottieAnimation.pause();
     isPlaying = false;
     updatePlayPauseButtonState();
   }
+  window.addEventListener('pointerup', handleSliderPointerUp);
+  window.addEventListener('pointercancel', handleSliderPointerUp);
 }
 
 function handleSliderInput() {
   if (!lottieAnimation) return;
-  const targetFrame = parseInt(frameSlider.value, 10);
+  animationUserInteracted = true;
+  pausedByPluginOut = false;
+  const max = getLastFrameIndex();
+  const targetFrame = Math.max(0, Math.min(max, parseInt(frameSlider.value, 10) || 0));
   lottieAnimation.goToAndStop(targetFrame, true);
   currentFrameEl.textContent = String(targetFrame);
+  if (currentTimeEl) currentTimeEl.textContent = frameToTimeLabel(targetFrame);
+  hasCompleted = max > 0 && targetFrame >= max;
 }
 
 function handleSliderPointerUp() {
-  if (!lottieAnimation) return;
+  if (!isDraggingSlider) return;
+  isDraggingSlider = false;
+  window.removeEventListener('pointerup', handleSliderPointerUp);
+  window.removeEventListener('pointercancel', handleSliderPointerUp);
+  if (!lottieAnimation) {
+    sliderWasPlaying = false;
+    return;
+  }
   if (sliderWasPlaying) {
-    lottieAnimation.play();
-    isPlaying = true;
-    updatePlayPauseButtonState();
+    if (!currentSettings.loop && hasCompleted) {
+      isPlaying = false;
+      updatePlayPauseButtonState();
+    } else {
+      lottieAnimation.play();
+      isPlaying = true;
+      updatePlayPauseButtonState();
+    }
   }
   sliderWasPlaying = false;
 }
 
+function stripExternalAssetsForBrowserFallback(jsonData) {
+  const data = cloneForLottie(jsonData);
+  const missing = [];
+  if (!Array.isArray(data.assets)) return { data, missing };
+  for (const asset of data.assets) {
+    if (!asset || typeof asset !== 'object' || asset.layers || !asset.p) continue;
+    if (asset.e === 1) continue;
+    const p = String(asset.p).trim();
+    const u = String(asset.u || '').trim();
+    if (p.startsWith('data:image/')) continue;
+    if (/^https?:\/\//i.test(p) || /^https?:\/\//i.test(u)) continue;
+    missing.push(`${u}${p}`.replace(/\\/g, '/'));
+    asset.u = '';
+    asset.p = '';
+  }
+  return { data, missing };
+}
+
+async function loadDroppedFileTextFallback(file) {
+  if (file.size > MAX_FALLBACK_DROP_BYTES) {
+    ui.showError('文件体积超出限制');
+    return;
+  }
+  const seq = beginLoad('加载 Lottie 文件...');
+  try {
+    const text = (await file.text()).replace(/^\uFEFF/, '');
+    if (seq !== loadSeq) return;
+    let jsonData;
+    try {
+      jsonData = JSON.parse(text);
+    } catch (e) {
+      ui.showError('无效的 JSON 文件');
+      return;
+    }
+    if (!ui.isLottieJson(jsonData)) {
+      ui.showError('不是有效的 Lottie 动画文件');
+      return;
+    }
+    const { data, missing } = stripExternalAssetsForBrowserFallback(jsonData);
+    ui.stripLottieExpressions(data);
+    applyLoadedAnimation(
+      seq,
+      data,
+      { type: 'file', path: null, url: null, name: file.name || 'animation.json' },
+      missing
+    );
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    ui.showError((e && e.message) || '加载失败');
+  } finally {
+    finishLoad(seq);
+  }
+}
+
+function loadDroppedFile(file) {
+  if (!file || !isJsonPath(file.name)) {
+    ui.showError('请选择有效的 Lottie JSON 文件');
+    return;
+  }
+
+  const seq = beginLoad('加载 Lottie 文件...');
+  const result = services.loadDroppedLottieFile(file);
+
+  if (result.code === 'NO_LOCAL_PATH') {
+    finishLoad(seq);
+    loadDroppedFileTextFallback(file);
+    return;
+  }
+
+  if (result.success) {
+    applyLoadedAnimation(
+      seq,
+      result.data,
+      {
+        type: 'file',
+        path: result.filePath || null,
+        url: null,
+        name: result.fileName || file.name
+      },
+      result.missingAssets
+    );
+  } else {
+    ui.showError(result.message || '加载失败');
+  }
+
+  finishLoad(seq);
+}
+
 function setupDropZone() {
+  window.addEventListener('dragover', (e) => {
+    e.preventDefault();
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+  });
+
+  let dragDepth = 0;
+
+  lottieContainer.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragDepth += 1;
+    lottieContainer.classList.add('drag-over');
+  });
+
   lottieContainer.addEventListener('dragover', (e) => {
     e.preventDefault();
     lottieContainer.classList.add('drag-over');
   });
 
   lottieContainer.addEventListener('dragleave', () => {
-    lottieContainer.classList.remove('drag-over');
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      lottieContainer.classList.remove('drag-over');
+    }
   });
 
   lottieContainer.addEventListener('drop', (e) => {
     e.preventDefault();
+    dragDepth = 0;
     lottieContainer.classList.remove('drag-over');
     if (isBusy) return;
 
-    if (e.dataTransfer.files.length > 0) {
-      const file = e.dataTransfer.files[0];
-      if (isJsonPath(file.name)) {
-        loadLottieFile(file.path);
-      } else {
-        services.showError('请选择有效的 Lottie JSON 文件');
-      }
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      loadDroppedFile(e.dataTransfer.files[0]);
     }
   });
 }
@@ -484,49 +672,46 @@ function hideUrlInputModal() {
   lottieUrlInput.value = '';
 }
 
-function handleLoadUrl(options = {}) {
+function handleLoadUrl(urlOverride = null, options = {}) {
   if (isBusy && !options.force) return;
 
-  const url = lottieUrlInput.value.trim();
+  const fromModal = urlOverride === null;
+  const url = String(fromModal ? lottieUrlInput.value : urlOverride || '').trim();
   if (!url) {
-    services.showError('请输入有效的 URL');
+    ui.showError('请输入有效的 URL');
     return;
   }
 
-  try {
-    new URL(url);
-  } catch (e) {
-    services.showError('无效的 URL 格式');
+  if (!isHttpUrl(url)) {
+    ui.showError('仅支持 http 或 https 链接');
     return;
   }
 
   const seq = beginLoad('加载网络 Lottie 文件...');
-  const autoplay = currentSettings.autoplay;
 
   services.loadLottieFromUrl(url)
     .then((result) => {
-      if (seq !== loadSeq) return;
+      if (seq !== loadSeq || (result && result.aborted)) return;
       if (result.success) {
-        animationData = result.data;
-        currentSource = {
-          type: 'url',
-          path: null,
-          url: result.fileUrl || url,
-          name: result.fileName || 'animation.json'
-        };
-        services.addRecentUrl(currentSource.url, currentSource.name);
-        renderRecentFiles();
-        displayFileInfo();
-        warnMissingAssets(result.missingAssets);
-        scheduleAfterLoad(seq, autoplay);
-        hideUrlInputModal();
+        applyLoadedAnimation(
+          seq,
+          result.data,
+          {
+            type: 'url',
+            path: null,
+            url: result.fileUrl || url,
+            name: result.fileName || 'animation.json'
+          },
+          result.missingAssets
+        );
+        if (fromModal) hideUrlInputModal();
       } else {
-        services.showError(result.message || '加载失败');
+        ui.showError(result.message || '加载失败');
       }
     })
     .catch((error) => {
       if (seq !== loadSeq) return;
-      services.showError(error.message || '加载失败');
+      ui.showError((error && error.message) || '加载失败');
     })
     .finally(() => {
       finishLoad(seq);
@@ -535,26 +720,23 @@ function handleLoadUrl(options = {}) {
 
 function loadLottieFile(filePath) {
   const seq = beginLoad('加载 Lottie 文件...');
-  const autoplay = currentSettings.autoplay;
   const result = services.loadLottieFile(filePath);
 
   if (result.success) {
-    animationData = result.data;
-    currentSource = {
-      type: 'file',
-      path: result.filePath || filePath,
-      url: null,
-      name: result.fileName
-    };
-    services.addRecentFile(currentSource.path, currentSource.name);
-    renderRecentFiles();
-    displayFileInfo();
-    warnMissingAssets(result.missingAssets);
-    scheduleAfterLoad(seq, autoplay);
+    applyLoadedAnimation(
+      seq,
+      result.data,
+      {
+        type: 'file',
+        path: result.filePath || filePath,
+        url: null,
+        name: result.fileName
+      },
+      result.missingAssets
+    );
   } else {
-    services.showError(result.message || '加载失败');
-    if (result.message === '文件不存在') {
-      services.removeRecentItem({ type: 'file', path: filePath });
+    ui.showError(result.message || '加载失败');
+    if (result.code === 'NOT_FOUND' && recentPage && !recentPage.hidden) {
       renderRecentFiles();
     }
   }
@@ -562,23 +744,16 @@ function loadLottieFile(filePath) {
   finishLoad(seq);
 }
 
-function formatDuration(seconds) {
-  if (typeof seconds !== 'number' || !isFinite(seconds) || seconds < 0) return '0.00s';
-  if (seconds < 10) return `${seconds.toFixed(2)}s`;
-  return `${seconds.toFixed(1)}s`;
-}
-
 function displayFileInfo() {
-  const infoResult = services.getLottieInfo();
-  if (!infoResult.success) return;
-  const info = infoResult.info;
+  const info = ui.extractLottieInfo(animationData, currentSource, currentMissingAssets);
+  if (!info) return;
 
-  const totalFrames = info.totalFrames;
-  totalFramesEl.textContent = totalFrames;
+  const lastFrame = Math.max(0, Math.round(info.totalFrames) - 1);
+  totalFramesEl.textContent = String(lastFrame);
   frameSlider.min = 0;
-  frameSlider.max = totalFrames;
+  frameSlider.max = lastFrame;
   resetFrameInfo();
-  if (totalTimeEl) totalTimeEl.textContent = formatDuration(info.durationSec);
+  if (totalTimeEl) totalTimeEl.textContent = ui.formatDuration(info.durationSec);
 
   const table = document.createElement('table');
   const rows = [
@@ -586,7 +761,7 @@ function displayFileInfo() {
     { label: '尺寸', value: `${info.width} × ${info.height}` },
     { label: '帧率', value: `${info.frameRate} fps` },
     { label: '总帧数', value: info.totalFrames },
-    { label: '时长', value: formatDuration(info.durationSec) },
+    { label: '时长', value: ui.formatDuration(info.durationSec) },
     { label: '图层数', value: info.layers },
     { label: '素材数', value: info.assets },
     { label: 'Lottie 版本', value: info.version }
@@ -614,8 +789,7 @@ function displayFileInfo() {
     table.appendChild(tr);
   });
 
-  fileInfoContent.innerHTML = '';
-  fileInfoContent.appendChild(table);
+  fileInfoContent.replaceChildren(table);
 
   const actions = document.createElement('div');
   actions.className = 'file-actions';
@@ -627,7 +801,7 @@ function displayFileInfo() {
     revealBtn.textContent = '打开所在目录';
     revealBtn.addEventListener('click', () => {
       if (!services.showInFolder(currentSource.path)) {
-        services.showError('当前环境不支持打开所在目录');
+        ui.showError('当前环境不支持打开所在目录');
       }
     });
     actions.appendChild(revealBtn);
@@ -638,7 +812,7 @@ function displayFileInfo() {
     copyPathBtn.textContent = '复制路径';
     copyPathBtn.addEventListener('click', () => {
       if (services.copyText(currentSource.path)) {
-        services.showToast('已复制路径');
+        ui.showToast('已复制路径');
       }
     });
     actions.appendChild(copyPathBtn);
@@ -649,7 +823,7 @@ function displayFileInfo() {
     copyUrlBtn.textContent = '复制链接';
     copyUrlBtn.addEventListener('click', () => {
       if (services.copyText(currentSource.url)) {
-        services.showToast('已复制链接');
+        ui.showToast('已复制链接');
       }
     });
     actions.appendChild(copyUrlBtn);
@@ -661,12 +835,12 @@ function displayFileInfo() {
 }
 
 function renderRecentFiles() {
-  if (!recentListEl) return;
+  if (!recentListEl || !services) return;
   const list = services.getRecentFiles();
-  recentListEl.innerHTML = '';
+  recentListEl.replaceChildren();
 
   const hasItems = list.length > 0;
-  const missingCount = list.filter((item) => item.type === 'file' && !services.fileExists(item.path)).length;
+  const missingCount = list.filter((item) => item.type === 'file' && !item.exists).length;
 
   if (clearRecentBtn) clearRecentBtn.disabled = !hasItems;
   if (clearMissingRecentBtn) clearMissingRecentBtn.disabled = missingCount === 0;
@@ -681,7 +855,7 @@ function renderRecentFiles() {
 
   list.forEach((item) => {
     const isUrl = item.type === 'url';
-    const exists = isUrl ? true : services.fileExists(item.path);
+    const exists = isUrl ? true : !!item.exists;
     const location = isUrl ? item.url : item.path;
     const row = document.createElement('div');
     row.className = exists ? 'recent-item' : 'recent-item recent-item-missing';
@@ -711,15 +885,14 @@ function renderRecentFiles() {
     mainBtn.addEventListener('click', () => {
       if (isBusy) return;
       if (!exists) {
-        services.showError('文件不存在，已从最近打开中移除');
+        ui.showError('文件不存在，已从最近打开中移除');
         services.removeRecentItem(item);
         renderRecentFiles();
         return;
       }
       hideRecentPage();
       if (isUrl) {
-        lottieUrlInput.value = item.url;
-        handleLoadUrl({ force: true });
+        handleLoadUrl(item.url, { force: true });
       } else {
         loadLottieFile(item.path);
       }
@@ -740,7 +913,7 @@ function renderRecentFiles() {
     });
     side.appendChild(removeBtn);
 
-    const timeText = services.formatOpenedAt(item.openedAt);
+    const timeText = ui.formatOpenedAt(item.openedAt);
     if (timeText) {
       const timeEl = document.createElement('span');
       timeEl.className = 'recent-item-time';
@@ -755,25 +928,24 @@ function renderRecentFiles() {
   });
 }
 
-function createLottieAnimation(shouldAutoplay = null) {
+function createLottieAnimation(seq, shouldAutoplay = null) {
   try {
     destroyCurrentAnimation();
-    clearLottieStage();
     resetFrameInfo();
+    animationUserInteracted = false;
 
-    const autoplay = shouldAutoplay !== null ? shouldAutoplay : currentSettings.autoplay;
+    const autoplay = shouldAutoplay !== null ? !!shouldAutoplay : !!currentSettings.autoplay;
     if (!animationData) {
-      console.error('动画数据无效');
       setPlaybackEnabled(false);
       return false;
     }
 
-    lottieAnimation = lottie.loadAnimation({
+    const anim = lottie.loadAnimation({
       container: lottieStage || lottieContainer,
       renderer: 'svg',
       loop: currentSettings.loop,
       autoplay: false,
-      animationData: animationData,
+      animationData: cloneForLottie(animationData),
       rendererSettings: {
         preserveAspectRatio: 'xMidYMid meet',
         clearCanvas: false,
@@ -782,55 +954,63 @@ function createLottieAnimation(shouldAutoplay = null) {
       }
     });
 
-    lottieAnimation.setSpeed(currentSettings.speed);
+    lottieAnimation = anim;
+    anim.setSpeed(currentSettings.speed);
     updateContainerBackground();
-    lottieAnimation.addEventListener('enterFrame', updateFrameInfo);
 
-    lottieAnimation.addEventListener('DOMLoaded', function () {
+    anim.addEventListener('enterFrame', () => {
+      if (anim !== lottieAnimation) return;
+      updateFrameInfo();
+    });
+
+    anim.addEventListener('DOMLoaded', () => {
       try {
-        if (!lottieAnimation) return;
-        const totalFrames = lottieAnimation.getDuration(true);
-        frameSlider.max = totalFrames;
-        totalFramesEl.textContent = totalFrames;
-        lottieAnimation.goToAndStop(0, true);
-        updateFrameInfo();
+        if (anim !== lottieAnimation || seq !== loadSeq) return;
+        const lastFrame = getLastFrameIndex();
+        frameSlider.max = lastFrame;
+        totalFramesEl.textContent = String(lastFrame);
+        if (!animationUserInteracted) {
+          anim.goToAndStop(0, true);
+          updateFrameInfo();
+          if (autoplay) {
+            anim.play();
+            isPlaying = true;
+            updatePlayPauseButtonState();
+          }
+        }
       } catch (e) {
         console.error('DOMLoaded 处理失败:', e);
       }
     });
 
-    lottieAnimation.addEventListener('complete', function () {
+    anim.addEventListener('complete', () => {
       try {
-        if (!lottieAnimation || currentSettings.loop) return;
+        if (anim !== lottieAnimation || currentSettings.loop) return;
         isPlaying = false;
         hasCompleted = true;
         updatePlayPauseButtonState();
-        const lastFrame = lottieAnimation.totalFrames;
-        setTimeout(() => {
-          if (!lottieAnimation) return;
-          lottieAnimation.goToAndStop(lastFrame, true);
-          updateFrameInfo();
-        }, 50);
+        updateFrameInfo();
       } catch (e) {
         console.error('complete 处理失败:', e);
       }
     });
 
-    lottieAnimation.addEventListener('error', function (error) {
+    anim.addEventListener('error', (error) => {
+      if (anim !== lottieAnimation) return;
       console.error('Lottie 动画错误:', error);
-      services.showError('动画播放出错，请重新加载文件');
+      ui.showError('动画播放出错，请重新加载文件');
     });
 
     hasCompleted = false;
-    isPlaying = autoplay;
+    isPlaying = false;
     updatePlayPauseButtonState();
     setPlaybackEnabled(true);
     if (lottieContainer) lottieContainer.classList.add('has-animation');
     return true;
   } catch (error) {
     console.error('创建动画失败:', error);
-    services.showError('创建动画失败，请重新加载文件');
-    setPlaybackEnabled(false);
+    ui.showError('创建动画失败，请重新加载文件');
+    resetPreviewState();
     return false;
   }
 }
@@ -839,34 +1019,31 @@ function resetFrameInfo() {
   frameSlider.value = 0;
   currentFrameEl.textContent = '0';
   if (currentTimeEl) currentTimeEl.textContent = '0.00s';
-  if (totalTimeEl) {
-    const max = Number(frameSlider.max) || 0;
-    totalTimeEl.textContent = frameToTimeLabel(max);
-  }
+  if (totalTimeEl) totalTimeEl.textContent = ui.formatDuration(getTotalDurationSec());
 }
 
 function updateFrameInfo() {
   if (!lottieAnimation) return;
-  const currentFrame = Math.round(lottieAnimation.currentFrame);
-  currentFrameEl.textContent = currentFrame;
+  const max = getLastFrameIndex();
+  const currentFrame = Math.max(0, Math.min(max, Math.round(lottieAnimation.currentFrame || 0)));
+  currentFrameEl.textContent = String(currentFrame);
   frameSlider.value = currentFrame;
   if (currentTimeEl) currentTimeEl.textContent = frameToTimeLabel(currentFrame);
-  if (totalTimeEl) {
-    const max = Math.round(Number(frameSlider.max) || lottieAnimation.totalFrames || 0);
-    totalTimeEl.textContent = frameToTimeLabel(max);
-  }
+  if (totalTimeEl) totalTimeEl.textContent = ui.formatDuration(getTotalDurationSec());
 }
 
 function togglePlayPause() {
   if (!lottieAnimation) return;
+  animationUserInteracted = true;
+  pausedByPluginOut = false;
 
   try {
     if (isPlaying) {
       lottieAnimation.pause();
       isPlaying = false;
     } else {
-      const nearEnd =
-        lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 2 || hasCompleted;
+      const lastFrame = getLastFrameIndex();
+      const nearEnd = hasCompleted || (lastFrame > 0 && lottieAnimation.currentFrame >= lastFrame);
       if (nearEnd) {
         lottieAnimation.goToAndPlay(0, true);
         hasCompleted = false;
@@ -896,6 +1073,8 @@ function updatePlayPauseButtonState() {
 
 function stopAnimation() {
   if (!lottieAnimation) return;
+  animationUserInteracted = true;
+  pausedByPluginOut = false;
   lottieAnimation.stop();
   lottieAnimation.goToAndStop(0, true);
   isPlaying = false;
@@ -905,7 +1084,9 @@ function stopAnimation() {
 }
 
 function updateSpeed() {
-  const speed = parseFloat(speedRange.value);
+  const raw = parseFloat(speedRange.value);
+  const speed = Number.isFinite(raw) ? Math.min(3.0, Math.max(0.1, Math.round(raw * 10) / 10)) : 1;
+  speedRange.value = speed.toFixed(1);
   speedValue.textContent = `${speed.toFixed(1)}x`;
   currentSettings.speed = speed;
   if (lottieAnimation) lottieAnimation.setSpeed(speed);
@@ -916,13 +1097,7 @@ function updateLoop() {
   currentSettings.loop = loop;
   persistSettings();
   if (!lottieAnimation) return;
-
   lottieAnimation.setLoop(loop);
-  if (!isPlaying && loop && lottieAnimation.currentFrame >= lottieAnimation.totalFrames - 1) {
-    lottieAnimation.goToAndPlay(0, true);
-    isPlaying = true;
-    updatePlayPauseButtonState();
-  }
 }
 
 function updateAutoplay() {
@@ -979,7 +1154,7 @@ function resetCustomColorButton() {
 function syncUIWithSettings() {
   loopToggle.checked = currentSettings.loop;
   autoplayToggle.checked = currentSettings.autoplay;
-  speedRange.value = currentSettings.speed;
+  speedRange.value = Number(currentSettings.speed).toFixed(1);
   speedValue.textContent = `${Number(currentSettings.speed).toFixed(1)}x`;
 
   const bg = currentSettings.backgroundColor;
@@ -997,38 +1172,52 @@ function syncUIWithSettings() {
 
 function handlePluginEnter({ code, type, payload }) {
   hideRecentPage();
-  services.initDarkMode();
-  services.applyDarkMode();
+  hideUrlInputModal();
+  hideTip();
+  if (darkMode) {
+    darkMode.init();
+    darkMode.apply();
+  }
 
   if (code === 'lottie_preview_file' && type === 'files') {
+    pausedByPluginOut = false;
     if (payload && payload.length > 0 && payload[0].isFile && isJsonPath(payload[0].path)) {
       loadLottieFile(payload[0].path);
     } else {
-      services.showError('请选择有效的 Lottie JSON 文件');
+      ui.showError('请选择有效的 Lottie JSON 文件');
     }
   } else if (code === 'lottie_preview_link' && type === 'regex') {
-    if (payload && typeof payload === 'string' && /^https?:\/\/\S+\.json(\?\S*)?(#\S*)?$/i.test(payload)) {
-      lottieUrlInput.value = payload;
-      handleLoadUrl({ force: true });
+    pausedByPluginOut = false;
+    if (payload && typeof payload === 'string' && isHttpUrl(payload) && /\.json(\?.*)?(#.*)?$/i.test(payload)) {
+      handleLoadUrl(payload, { force: true });
     } else {
-      services.showError('请提供有效的 Lottie JSON 链接');
+      ui.showError('请提供有效的 Lottie JSON 链接');
     }
+  } else if (pausedByPluginOut && lottieAnimation && !hasCompleted) {
+    pausedByPluginOut = false;
+    lottieAnimation.play();
+    isPlaying = true;
+    updatePlayPauseButtonState();
   }
 }
 
-if (typeof utools !== 'undefined') {
-  utools.onPluginEnter((enter) => {
-    if (!pluginReady || !window.services) {
-      pendingPluginEnter = enter;
-      return;
+function handlePluginOut(isKill) {
+  hideTip();
+  if (darkMode) darkMode.teardown();
+  if (isKill) {
+    loadSeq += 1;
+    if (services && typeof services.cancelPendingLoad === 'function') {
+      services.cancelPendingLoad();
     }
-    services = window.services;
-    handlePluginEnter(enter);
-  });
-
-  utools.onPluginOut(() => {
-    if (window.services && typeof window.services.teardownDarkMode === 'function') {
-      window.services.teardownDarkMode();
-    }
-  });
+    setBusy(false);
+    ui.removeLoading();
+    resetPreviewState();
+    return;
+  }
+  if (isPlaying && lottieAnimation) {
+    lottieAnimation.pause();
+    isPlaying = false;
+    pausedByPluginOut = true;
+    updatePlayPauseButtonState();
+  }
 }

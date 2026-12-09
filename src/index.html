@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; object-src 'none';">
   <title>Lottie 预览</title>
   <link rel="stylesheet" href="style/style.css">
 </head>
@@ -33,7 +34,7 @@
     </div>
   </div>
 
-  <div class="main-content" id="mainContent">
+  <div class="main-content">
     <div id="urlInputModal" class="modal">
       <div class="modal-content">
         <h3>输入 Lottie URL</h3>
@@ -121,10 +122,10 @@
         </div>
         <div class="progress-main">
           <div class="progress-readouts">
-            <span class="progress-frames"><span id="currentFrame">0</span> / <span id="totalFrames">100</span></span>
+            <span class="progress-frames"><span id="currentFrame">0</span> / <span id="totalFrames">0</span></span>
             <span class="progress-time"><span id="currentTime">0.00s</span> / <span id="totalTime">0.00s</span></span>
           </div>
-          <input type="range" id="frameSlider" min="0" max="100" value="0" disabled>
+          <input type="range" id="frameSlider" min="0" max="0" value="0" disabled>
         </div>
       </div>
     </div>
@@ -132,6 +133,7 @@
 </div>
 
 <script src="script/lottie-min.js"></script>
+<script src="script/ui.js"></script>
 <script src="script/main.js"></script>
 </body>
 </html>

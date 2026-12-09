@@ -1,410 +1,108 @@
 const fs = require('fs');
 const path = require('path');
+const { normalizeLocalJsonPath, validateHttpUrl } = require('./security.js');
 
 const SETTINGS_KEY = 'lottieprev.settings';
 const RECENTS_KEY = 'lottieprev.recents';
 const SETTINGS_FILE_NAME = 'settings.json';
 const RECENTS_FILE_NAME = 'recents.json';
 const MAX_RECENTS = 8;
+const MIN_SPEED = 0.1;
+const MAX_SPEED = 3.0;
 
-const DEFAULT_SETTINGS = {
+const DEFAULT_SETTINGS = Object.freeze({
   loop: true,
   autoplay: true,
   speed: 1,
   backgroundColor: 'transparent'
-};
+});
 
-function isDarkMode() {
-  if (typeof utools !== 'undefined' && typeof utools.isDarkColors === 'function') {
-    return utools.isDarkColors();
+function clampSpeed(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_SETTINGS.speed;
+  const clamped = Math.min(MAX_SPEED, Math.max(MIN_SPEED, num));
+  return Math.round(clamped * 10) / 10;
+}
+
+function normalizeBackgroundColor(value) {
+  if (typeof value !== 'string') return 'transparent';
+  const raw = value.trim();
+  if (!raw || raw === 'transparent' || raw === 'checkerboard') return 'transparent';
+  if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+  if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+    const r = raw[1];
+    const g = raw[2];
+    const b = raw[3];
+    return `#${r}${r}${g}${g}${b}${b}`;
   }
-  return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-}
-
-function applyDarkMode() {
-  document.body.classList.toggle('dark-mode', isDarkMode());
-}
-
-let darkModeMediaQuery = null;
-
-function initDarkMode() {
-  teardownDarkMode();
-  applyDarkMode();
-  if (!window.matchMedia) return;
-  darkModeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-  darkModeMediaQuery.addEventListener('change', applyDarkMode);
-}
-
-function teardownDarkMode() {
-  if (darkModeMediaQuery) {
-    darkModeMediaQuery.removeEventListener('change', applyDarkMode);
-    darkModeMediaQuery = null;
-  }
-}
-
-function showLoading(message = '加载中...') {
-  let loadingEl = document.getElementById('loading');
-  if (!loadingEl) {
-    loadingEl = document.createElement('div');
-    loadingEl.id = 'loading';
-    loadingEl.classList.add('loading-overlay');
-    const spinner = document.createElement('div');
-    spinner.className = 'loading-spinner';
-    const messageEl = document.createElement('div');
-    messageEl.className = 'loading-message';
-    loadingEl.appendChild(spinner);
-    loadingEl.appendChild(messageEl);
-    document.body.appendChild(loadingEl);
-  }
-  const messageEl = loadingEl.querySelector('.loading-message');
-  if (messageEl) messageEl.textContent = message;
-  loadingEl.style.display = 'flex';
-}
-
-function removeLoading() {
-  const loadingEl = document.getElementById('loading');
-  if (loadingEl) loadingEl.style.display = 'none';
-}
-
-function compactText(text) {
-  return String(text || '').replace(/\s+/g, ' ').trim();
-}
-
-function formatLoadError(text, fallback) {
-  const raw = compactText(text);
-  if (/ENOTFOUND|getaddrinfo|ERR_NAME_NOT_RESOLVED/i.test(raw)) {
-    return '无法解析域名，请检查网络或 URL';
-  }
-  if (/ECONNREFUSED/i.test(raw)) return '连接被拒绝，目标服务可能未开启';
-  if (/ETIMEDOUT|ESOCKETTIMEDOUT|timeout/i.test(raw)) return '连接超时，请稍后重试';
-  if (/ENETUNREACH|EHOSTUNREACH|network is unreachable/i.test(raw)) {
-    return '网络不可达，请检查网络连接';
-  }
-  if (/certificate|CERT_|SSL|TLS|UNABLE_TO_VERIFY/i.test(raw)) {
-    return 'HTTPS 证书校验失败';
-  }
-  if (/Unexpected token|is not valid JSON|JSON\.parse/i.test(raw)) {
-    return '返回内容不是有效 JSON';
-  }
-  if (/状态码:\s*404|status code:?\s*404|\b404\b/i.test(raw)) return '资源不存在（404）';
-  if (/状态码:\s*403|status code:?\s*403|\b403\b/i.test(raw)) return '无权限访问（403）';
-  if (/重定向过多|too many redirects/i.test(raw)) return '重定向过多，请检查链接';
-  return raw || fallback || '加载失败';
-}
-
-function showError(message, duration = 3000) {
-  const full = formatLoadError(message);
-  const display = full.length > 80 ? `${full.slice(0, 80)}…` : full;
-
-  const errorDiv = document.createElement('div');
-  errorDiv.classList.add('error-toast');
-  errorDiv.textContent = display;
-  if (full.length > 80) errorDiv.title = full;
-
-  document.body.appendChild(errorDiv);
-
-  setTimeout(() => errorDiv.classList.add('show'), 10);
-
-  setTimeout(() => {
-    errorDiv.classList.remove('show');
-    setTimeout(() => errorDiv.remove(), 300);
-  }, duration);
-}
-
-function showToast(message, duration = 2000) {
-  const toastDiv = document.createElement('div');
-  toastDiv.classList.add('toast');
-  toastDiv.textContent = compactText(message);
-  document.body.appendChild(toastDiv);
-
-  setTimeout(() => toastDiv.classList.add('show'), 10);
-
-  setTimeout(() => {
-    toastDiv.classList.remove('show');
-    setTimeout(() => toastDiv.remove(), 300);
-  }, duration);
-}
-
-function openFileDialog() {
-  const files = utools.showOpenDialog({
-    filters: [{ name: 'Lottie JSON', extensions: ['json'] }],
-    properties: ['openFile']
-  });
-  return files ? files[0] : null;
-}
-
-function storageGet(key, fallback) {
-  try {
-    if (typeof utools !== 'undefined' && utools.dbStorage) {
-      const value = utools.dbStorage.getItem(key);
-      return value == null ? fallback : value;
-    }
-  } catch (e) {
-    // ignore
-  }
-  try {
-    const raw = localStorage.getItem(key);
-    return raw == null ? fallback : JSON.parse(raw);
-  } catch (e) {
-    return fallback;
-  }
-}
-
-function storageSet(key, value) {
-  try {
-    if (typeof utools !== 'undefined' && utools.dbStorage) {
-      utools.dbStorage.setItem(key, value);
-      return true;
-    }
-  } catch (e) {
-    // ignore
-  }
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-// 设置和最近打开都只留在本机。
-// 8.0+ 写到 getPluginLocalDataPath() 下的 settings.json、recents.json。
-// 没有该接口时用 dbStorage，key 带 nativeId 前缀，不跨设备同步。
-function deviceStorageKey(suffix) {
-  try {
-    if (typeof utools !== 'undefined' && typeof utools.getNativeId === 'function') {
-      return `${utools.getNativeId()}/${suffix}`;
-    }
-  } catch (e) {
-    // ignore
-  }
-  return `local/${suffix}`;
-}
-
-function pluginDataFile(fileName) {
-  try {
-    if (typeof utools === 'undefined' || typeof utools.getPluginLocalDataPath !== 'function') {
-      return '';
-    }
-    const dir = utools.getPluginLocalDataPath();
-    if (!dir || typeof dir !== 'string') return '';
-    return path.join(dir, fileName);
-  } catch (e) {
-    return '';
-  }
-}
-
-function recentsFilePath() {
-  return pluginDataFile(RECENTS_FILE_NAME);
-}
-
-function settingsFilePath() {
-  return pluginDataFile(SETTINGS_FILE_NAME);
-}
-
-function removeDbStorageItem(key) {
-  try {
-    if (typeof utools === 'undefined' || !utools.dbStorage || typeof utools.dbStorage.removeItem !== 'function') {
-      return;
-    }
-    utools.dbStorage.removeItem(key);
-  } catch (e) {
-    // ignore
-  }
-}
-
-function removeLegacyRecentKeys() {
-  removeDbStorageItem(deviceStorageKey(RECENTS_KEY));
-  removeDbStorageItem(RECENTS_KEY);
-}
-
-function readLegacyRecents() {
-  const deviceKey = deviceStorageKey(RECENTS_KEY);
-  let list = storageGet(deviceKey, null);
-  if (list == null) {
-    const legacy = storageGet(RECENTS_KEY, null);
-    list = Array.isArray(legacy) ? legacy : [];
-  }
-  return Array.isArray(list) ? list : [];
-}
-
-function readRecentsFile(filePath) {
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  if (!Array.isArray(parsed)) throw new Error('invalid recents');
-  return parsed;
-}
-
-function normalizeRecentList(list) {
-  if (!Array.isArray(list)) return [];
-  return list.map(normalizeRecentItem).filter(Boolean);
-}
-
-function getRecentFilesFromDb() {
-  const key = deviceStorageKey(RECENTS_KEY);
-  let list = storageGet(key, null);
-  // 旧全局 key 迁到带 nativeId 的本机 key
-  if (list == null) {
-    const legacy = storageGet(RECENTS_KEY, []);
-    list = Array.isArray(legacy) ? legacy : [];
-    if (list.length) storageSet(key, list);
-  }
-  return normalizeRecentList(list);
+  return 'transparent';
 }
 
 function normalizeSettings(saved) {
-  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return { ...DEFAULT_SETTINGS };
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    return { ...DEFAULT_SETTINGS };
+  }
   return {
     loop: saved.loop !== false,
     autoplay: saved.autoplay !== false,
-    speed: typeof saved.speed === 'number' && saved.speed > 0 ? saved.speed : 1,
-    backgroundColor: typeof saved.backgroundColor === 'string' ? saved.backgroundColor : 'transparent'
+    speed: clampSpeed(saved.speed),
+    backgroundColor: normalizeBackgroundColor(saved.backgroundColor)
   };
 }
 
 function serializeSettings(settings) {
-  const source = settings || {};
+  const source = settings && typeof settings === 'object' ? settings : {};
   return {
     loop: !!source.loop,
     autoplay: !!source.autoplay,
-    speed: Number(source.speed) || 1,
-    backgroundColor: source.backgroundColor || 'transparent'
+    speed: clampSpeed(source.speed),
+    backgroundColor: normalizeBackgroundColor(source.backgroundColor)
   };
-}
-
-function removeStorageCopy(key) {
-  removeDbStorageItem(key);
-  try {
-    if (typeof localStorage !== 'undefined' && localStorage) localStorage.removeItem(key);
-  } catch (e) {
-    // ignore
-  }
-}
-
-function removeSyncedSettingsKey() {
-  removeStorageCopy(SETTINGS_KEY);
-}
-
-function removeStoredSettingsKeys() {
-  const deviceKey = deviceStorageKey(SETTINGS_KEY);
-  if (deviceKey !== SETTINGS_KEY) removeStorageCopy(deviceKey);
-  removeSyncedSettingsKey();
-}
-
-function readLegacySettings() {
-  const deviceKey = deviceStorageKey(SETTINGS_KEY);
-  let saved = storageGet(deviceKey, null);
-  if (saved == null && deviceKey !== SETTINGS_KEY) {
-    saved = storageGet(SETTINGS_KEY, null);
-  }
-  return normalizeSettings(saved);
-}
-
-function loadSettingsFromDb() {
-  const key = deviceStorageKey(SETTINGS_KEY);
-  const saved = storageGet(key, null);
-  if (saved == null && key !== SETTINGS_KEY) {
-    const legacy = storageGet(SETTINGS_KEY, null);
-    if (legacy != null) {
-      const normalized = normalizeSettings(legacy);
-      if (storageSet(key, serializeSettings(normalized))) removeSyncedSettingsKey();
-      return normalized;
-    }
-  }
-  if (saved != null && key !== SETTINGS_KEY) removeSyncedSettingsKey();
-  return normalizeSettings(saved);
-}
-
-function loadSettings() {
-  const filePath = settingsFilePath();
-  if (!filePath) return loadSettingsFromDb();
-
-  try {
-    if (!fs.existsSync(filePath)) {
-      const migrated = readLegacySettings();
-      fs.writeFileSync(filePath, JSON.stringify(serializeSettings(migrated)), 'utf8');
-      removeStoredSettingsKeys();
-      return migrated;
-    }
-  } catch (e) {
-    return readLegacySettings();
-  }
-
-  try {
-    const settings = readSettingsFile(filePath);
-    removeStoredSettingsKeys();
-    return settings;
-  } catch (e) {
-    return { ...DEFAULT_SETTINGS };
-  }
-}
-
-function readSettingsFile(filePath) {
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('invalid settings');
-  }
-  return normalizeSettings(parsed);
-}
-
-function saveSettings(settings) {
-  const payload = serializeSettings(settings);
-  const filePath = settingsFilePath();
-  if (!filePath) {
-    const key = deviceStorageKey(SETTINGS_KEY);
-    if (storageSet(key, payload) && key !== SETTINGS_KEY) removeSyncedSettingsKey();
-    return;
-  }
-  try {
-    const existed = fs.existsSync(filePath);
-    fs.writeFileSync(filePath, JSON.stringify(payload), 'utf8');
-    if (!existed) removeStoredSettingsKeys();
-  } catch (e) {
-    // 本地目录写入失败时保留 dbStorage 旧记录，避免设置重新进入同步库
-  }
-}
-
-function getRecentFiles() {
-  const filePath = recentsFilePath();
-  if (!filePath) return getRecentFilesFromDb();
-
-  try {
-    if (!fs.existsSync(filePath)) {
-      const migrated = readLegacyRecents();
-      fs.writeFileSync(filePath, JSON.stringify(migrated), 'utf8');
-      removeLegacyRecentKeys();
-      return normalizeRecentList(migrated);
-    }
-  } catch (e) {
-    return normalizeRecentList(readLegacyRecents());
-  }
-
-  try {
-    const list = normalizeRecentList(readRecentsFile(filePath));
-    removeLegacyRecentKeys();
-    return list;
-  } catch (e) {
-    return [];
-  }
 }
 
 function normalizeRecentItem(item) {
   if (!item || typeof item !== 'object') return null;
   if (item.type === 'url' || (item.url && !item.path)) {
-    if (!item.url) return null;
+    const checkedUrl = validateHttpUrl(item.url);
+    if (!checkedUrl.ok) return null;
+    const rawName = typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim()
+      : checkedUrl.parsed.pathname.split('/').pop() || 'animation.json';
     return {
       type: 'url',
-      url: item.url,
-      name: item.name || String(item.url).split('/').pop().split('?')[0] || 'animation.json',
-      openedAt: item.openedAt || null
+      url: checkedUrl.url,
+      name: rawName,
+      openedAt: Number.isFinite(Number(item.openedAt)) ? Number(item.openedAt) : null
     };
   }
-  if (!item.path) return null;
+
+  const checkedPath = normalizeLocalJsonPath(item.path);
+  if (!checkedPath.ok) return null;
+  const rawName = typeof item.name === 'string' && item.name.trim()
+    ? item.name.trim()
+    : path.basename(checkedPath.path);
   return {
     type: 'file',
-    path: item.path,
-    name: item.name || String(item.path).split(/[\\/]/).pop(),
-    openedAt: item.openedAt || null
+    path: checkedPath.path,
+    name: rawName,
+    openedAt: Number.isFinite(Number(item.openedAt)) ? Number(item.openedAt) : null
   };
+}
+
+function normalizeRecentList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const normalized = normalizeRecentItem(item);
+    if (!normalized) continue;
+    const id = recentIdentity(normalized);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(normalized);
+    if (out.length >= MAX_RECENTS) break;
+  }
+  return out;
 }
 
 function recentIdentity(item) {
@@ -413,102 +111,361 @@ function recentIdentity(item) {
   return `file:${item.path}`;
 }
 
-function saveRecentFiles(list) {
-  const payload = Array.isArray(list) ? list : [];
-  const filePath = recentsFilePath();
-  if (!filePath) {
-    storageSet(deviceStorageKey(RECENTS_KEY), payload);
-    return payload;
-  }
+function fileExistsAsRegularFile(filePath) {
+  const checked = normalizeLocalJsonPath(filePath);
+  if (!checked.ok) return false;
   try {
-    const existed = fs.existsSync(filePath);
-    fs.writeFileSync(filePath, JSON.stringify(payload), 'utf8');
-    if (!existed) removeLegacyRecentKeys();
-  } catch (e) {
-    // 本地目录写入失败时保留 dbStorage 旧记录，避免本机路径重新进入同步库
-  }
-  return payload;
-}
-
-function fileExists(filePath) {
-  try {
-    return !!(filePath && fs.existsSync(filePath));
+    return fs.statSync(checked.path).isFile();
   } catch (e) {
     return false;
   }
 }
 
-function recentItemExists(item) {
-  if (!item) return false;
-  if (item.type === 'url') return true;
-  return fileExists(item.path);
+function writeJsonFileSafe(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(data), 'utf8');
 }
 
-function formatOpenedAt(ts) {
-  const time = Number(ts);
-  if (!time || !isFinite(time)) return '';
-  const d = new Date(time);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function addRecentFile(filePath, fileName) {
-  if (!filePath) return getRecentFiles();
-  const entry = {
-    type: 'file',
-    path: filePath,
-    name: fileName || filePath.split(/[\\/]/).pop(),
-    openedAt: Date.now()
+function createStorage(deps = {}) {
+  const getUtools = () => {
+    if (Object.prototype.hasOwnProperty.call(deps, 'utools')) return deps.utools;
+    return typeof utools !== 'undefined' ? utools : undefined;
   };
-  const next = [
-    entry,
-    ...getRecentFiles().filter((item) => recentIdentity(item) !== recentIdentity(entry))
-  ].slice(0, MAX_RECENTS);
-  return saveRecentFiles(next);
-}
-
-function addRecentUrl(url, fileName) {
-  if (!url) return getRecentFiles();
-  const entry = {
-    type: 'url',
-    url,
-    name: fileName || String(url).split('/').pop().split('?')[0] || 'animation.json',
-    openedAt: Date.now()
+  const getLocalStorage = () => {
+    if (Object.prototype.hasOwnProperty.call(deps, 'localStorage')) return deps.localStorage;
+    return typeof localStorage !== 'undefined' ? localStorage : undefined;
   };
-  const next = [
-    entry,
-    ...getRecentFiles().filter((item) => recentIdentity(item) !== recentIdentity(entry))
-  ].slice(0, MAX_RECENTS);
-  return saveRecentFiles(next);
-}
 
-function removeRecentItem(target) {
-  const identity =
-    typeof target === 'string'
-      ? target.startsWith('http')
-        ? `url:${target}`
-        : `file:${target}`
-      : recentIdentity(normalizeRecentItem(target));
-  return saveRecentFiles(getRecentFiles().filter((item) => recentIdentity(item) !== identity));
-}
+  function storageGet(key, fallback) {
+    const u = getUtools();
+    try {
+      if (u && u.dbStorage) {
+        const value = u.dbStorage.getItem(key);
+        return value == null ? fallback : value;
+      }
+    } catch (e) {}
+    const ls = getLocalStorage();
+    try {
+      if (ls) {
+        const raw = ls.getItem(key);
+        return raw == null ? fallback : JSON.parse(raw);
+      }
+    } catch (e) {
+      return fallback;
+    }
+    return fallback;
+  }
 
-function removeRecentFile(filePath) {
-  return removeRecentItem({ type: 'file', path: filePath });
-}
+  function storageSet(key, value) {
+    const u = getUtools();
+    try {
+      if (u && u.dbStorage) {
+        u.dbStorage.setItem(key, value);
+        return true;
+      }
+    } catch (e) {}
+    const ls = getLocalStorage();
+    try {
+      if (ls) {
+        ls.setItem(key, JSON.stringify(value));
+        return true;
+      }
+    } catch (e) {
+      return false;
+    }
+    return false;
+  }
 
-function clearRecentFiles() {
-  return saveRecentFiles([]);
-}
+  function deviceStorageKey(suffix) {
+    const u = getUtools();
+    try {
+      if (u && typeof u.getNativeId === 'function') {
+        return `${u.getNativeId()}/${suffix}`;
+      }
+    } catch (e) {}
+    return `local/${suffix}`;
+  }
 
-function clearMissingRecentFiles() {
-  const before = getRecentFiles();
-  const next = before.filter((item) => item.type === 'url' || fileExists(item.path));
-  saveRecentFiles(next);
+  function pluginDataFile(fileName) {
+    if (typeof deps.dataDir === 'string' && deps.dataDir) {
+      return path.join(deps.dataDir, fileName);
+    }
+    const u = getUtools();
+    try {
+      if (!u || typeof u.getPluginLocalDataPath !== 'function') return '';
+      const dir = u.getPluginLocalDataPath();
+      if (!dir || typeof dir !== 'string') return '';
+      return path.join(dir, fileName);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function settingsFilePath() {
+    return pluginDataFile(SETTINGS_FILE_NAME);
+  }
+
+  function recentsFilePath() {
+    return pluginDataFile(RECENTS_FILE_NAME);
+  }
+
+  function removeDbStorageItem(key) {
+    const u = getUtools();
+    try {
+      if (u && u.dbStorage && typeof u.dbStorage.removeItem === 'function') {
+        u.dbStorage.removeItem(key);
+      }
+    } catch (e) {}
+  }
+
+  function removeStorageCopy(key) {
+    removeDbStorageItem(key);
+    const ls = getLocalStorage();
+    try {
+      if (ls) ls.removeItem(key);
+    } catch (e) {}
+  }
+
+  function removeStoredSettingsKeys() {
+    const deviceKey = deviceStorageKey(SETTINGS_KEY);
+    if (deviceKey !== SETTINGS_KEY) removeStorageCopy(deviceKey);
+    removeStorageCopy(SETTINGS_KEY);
+  }
+
+  function removeLegacyRecentKeys() {
+    removeDbStorageItem(deviceStorageKey(RECENTS_KEY));
+    removeDbStorageItem(RECENTS_KEY);
+  }
+
+  function readLegacySettings() {
+    const deviceKey = deviceStorageKey(SETTINGS_KEY);
+    let saved = storageGet(deviceKey, null);
+    if (saved == null && deviceKey !== SETTINGS_KEY) {
+      saved = storageGet(SETTINGS_KEY, null);
+    }
+    return normalizeSettings(saved);
+  }
+
+  function loadSettingsFromDb() {
+    const key = deviceStorageKey(SETTINGS_KEY);
+    const saved = storageGet(key, null);
+    if (saved == null && key !== SETTINGS_KEY) {
+      const legacy = storageGet(SETTINGS_KEY, null);
+      if (legacy != null) {
+        const normalized = normalizeSettings(legacy);
+        if (storageSet(key, serializeSettings(normalized))) {
+          removeStorageCopy(SETTINGS_KEY);
+        }
+        return normalized;
+      }
+    }
+    if (saved != null && key !== SETTINGS_KEY) removeStorageCopy(SETTINGS_KEY);
+    return normalizeSettings(saved);
+  }
+
+  function readSettingsFile(filePath) {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('invalid settings');
+    }
+    return normalizeSettings(parsed);
+  }
+
+  function loadSettings() {
+    const filePath = settingsFilePath();
+    if (!filePath) return loadSettingsFromDb();
+
+    try {
+      if (!fs.existsSync(filePath)) {
+        const migrated = readLegacySettings();
+        writeJsonFileSafe(filePath, serializeSettings(migrated));
+        removeStoredSettingsKeys();
+        return migrated;
+      }
+    } catch (e) {
+      return readLegacySettings();
+    }
+
+    try {
+      const settings = readSettingsFile(filePath);
+      removeStoredSettingsKeys();
+      return settings;
+    } catch (e) {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettings(settings) {
+    const payload = serializeSettings(settings);
+    const filePath = settingsFilePath();
+    if (!filePath) {
+      const key = deviceStorageKey(SETTINGS_KEY);
+      if (storageSet(key, payload) && key !== SETTINGS_KEY) {
+        removeStorageCopy(SETTINGS_KEY);
+      }
+      return payload;
+    }
+    try {
+      const existed = fs.existsSync(filePath);
+      writeJsonFileSafe(filePath, payload);
+      if (!existed) removeStoredSettingsKeys();
+    } catch (e) {
+      // 本地目录写入失败时保留旧记录，避免设置重新进入同步库
+    }
+    return payload;
+  }
+
+  function readLegacyRecents() {
+    const deviceKey = deviceStorageKey(RECENTS_KEY);
+    let list = storageGet(deviceKey, null);
+    if (list == null) {
+      const legacy = storageGet(RECENTS_KEY, null);
+      list = Array.isArray(legacy) ? legacy : [];
+    }
+    return Array.isArray(list) ? list : [];
+  }
+
+  function readRecentsFile(filePath) {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!Array.isArray(parsed)) throw new Error('invalid recents');
+    return parsed;
+  }
+
+  function getRecentFilesFromDb() {
+    const key = deviceStorageKey(RECENTS_KEY);
+    let list = storageGet(key, null);
+    if (list == null) {
+      const legacy = storageGet(RECENTS_KEY, []);
+      list = Array.isArray(legacy) ? legacy : [];
+      if (list.length) storageSet(key, list);
+    }
+    return normalizeRecentList(list);
+  }
+
+  function getRecentFiles() {
+    const filePath = recentsFilePath();
+    if (!filePath) return getRecentFilesFromDb();
+
+    try {
+      if (!fs.existsSync(filePath)) {
+        const migrated = normalizeRecentList(readLegacyRecents());
+        writeJsonFileSafe(filePath, migrated);
+        removeLegacyRecentKeys();
+        return migrated;
+      }
+    } catch (e) {
+      return normalizeRecentList(readLegacyRecents());
+    }
+
+    try {
+      const list = normalizeRecentList(readRecentsFile(filePath));
+      removeLegacyRecentKeys();
+      return list;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveRecentFiles(list) {
+    const payload = normalizeRecentList(list);
+    const filePath = recentsFilePath();
+    if (!filePath) {
+      storageSet(deviceStorageKey(RECENTS_KEY), payload);
+      return payload;
+    }
+    try {
+      const existed = fs.existsSync(filePath);
+      writeJsonFileSafe(filePath, payload);
+      if (!existed) removeLegacyRecentKeys();
+    } catch (e) {
+      // 本地目录写入失败时保留旧记录，避免本机路径重新进入同步库
+    }
+    return payload;
+  }
+
+  function addRecentFile(filePath, fileName) {
+    const checked = normalizeLocalJsonPath(filePath);
+    if (!checked.ok) return getRecentFiles();
+    const entry = {
+      type: 'file',
+      path: checked.path,
+      name: (typeof fileName === 'string' && fileName.trim()) || path.basename(checked.path),
+      openedAt: Date.now()
+    };
+    const next = [
+      entry,
+      ...getRecentFiles().filter((item) => recentIdentity(item) !== recentIdentity(entry))
+    ].slice(0, MAX_RECENTS);
+    return saveRecentFiles(next);
+  }
+
+  function addRecentUrl(url, fileName) {
+    const checked = validateHttpUrl(url);
+    if (!checked.ok) return getRecentFiles();
+    const entry = {
+      type: 'url',
+      url: checked.url,
+      name:
+        (typeof fileName === 'string' && fileName.trim()) ||
+        checked.parsed.pathname.split('/').pop() ||
+        'animation.json',
+      openedAt: Date.now()
+    };
+    const next = [
+      entry,
+      ...getRecentFiles().filter((item) => recentIdentity(item) !== recentIdentity(entry))
+    ].slice(0, MAX_RECENTS);
+    return saveRecentFiles(next);
+  }
+
+  function removeRecentItem(target) {
+    let identity = '';
+    if (typeof target === 'string') {
+      identity = /^https?:\/\//i.test(target) ? `url:${target}` : `file:${target}`;
+    } else if (target && typeof target === 'object') {
+      const normalized = normalizeRecentItem(target);
+      identity = normalized ? recentIdentity(normalized) : '';
+    }
+    if (!identity) return getRecentFiles();
+    return saveRecentFiles(getRecentFiles().filter((item) => recentIdentity(item) !== identity));
+  }
+
+  function clearRecentFiles() {
+    return saveRecentFiles([]);
+  }
+
+  function clearMissingRecentFiles() {
+    const before = getRecentFiles();
+    const next = before.filter((item) => item.type === 'url' || fileExistsAsRegularFile(item.path));
+    saveRecentFiles(next);
+    return {
+      list: next,
+      removed: before.length - next.length
+    };
+  }
+
   return {
-    list: next,
-    removed: before.length - next.length
+    loadSettings,
+    saveSettings,
+    getRecentFiles,
+    addRecentFile,
+    addRecentUrl,
+    removeRecentItem,
+    clearRecentFiles,
+    clearMissingRecentFiles
   };
+}
+
+function openFileDialog() {
+  if (typeof utools === 'undefined' || typeof utools.showOpenDialog !== 'function') {
+    return null;
+  }
+  const files = utools.showOpenDialog({
+    filters: [{ name: 'Lottie JSON', extensions: ['json'] }],
+    properties: ['openFile']
+  });
+  return Array.isArray(files) && files.length > 0 ? files[0] : null;
 }
 
 function copyText(text) {
@@ -522,7 +479,7 @@ function copyText(text) {
 }
 
 function showInFolder(filePath) {
-  if (!filePath) return false;
+  if (!filePath || !fileExistsAsRegularFile(filePath)) return false;
   if (typeof utools !== 'undefined' && typeof utools.shellShowItemInFolder === 'function') {
     utools.shellShowItemInFolder(filePath);
     return true;
@@ -530,29 +487,70 @@ function showInFolder(filePath) {
   return false;
 }
 
+function isDarkColors() {
+  if (typeof utools !== 'undefined' && typeof utools.isDarkColors === 'function') {
+    return !!utools.isDarkColors();
+  }
+  return null;
+}
+
+function isMacOS() {
+  if (typeof utools !== 'undefined' && typeof utools.isMacOS === 'function') {
+    return !!utools.isMacOS();
+  }
+  return process.platform === 'darwin';
+}
+
+function resolveDroppedFilePath(file) {
+  if (!file || typeof file !== 'object') return null;
+
+  try {
+    if (typeof utools !== 'undefined' && typeof utools.getPathForFile === 'function') {
+      const p = utools.getPathForFile(file);
+      if (typeof p === 'string' && p.trim()) return p.trim();
+    }
+  } catch (e) {}
+
+  try {
+    const electron = require('electron');
+    if (electron && electron.webUtils && typeof electron.webUtils.getPathForFile === 'function') {
+      const p = electron.webUtils.getPathForFile(file);
+      if (typeof p === 'string' && p.trim()) return p.trim();
+    }
+  } catch (e) {}
+
+  if (typeof file.path === 'string' && file.path.trim()) {
+    return file.path.trim();
+  }
+
+  return null;
+}
+
+const defaultStorage = createStorage();
+
 module.exports = {
-  initDarkMode,
-  teardownDarkMode,
-  applyDarkMode,
-  showLoading,
-  removeLoading,
-  showError,
-  showToast,
-  formatLoadError,
+  DEFAULT_SETTINGS,
+  MAX_RECENTS,
+  clampSpeed,
+  normalizeBackgroundColor,
+  normalizeSettings,
+  serializeSettings,
+  normalizeRecentItem,
+  normalizeRecentList,
+  fileExistsAsRegularFile,
+  createStorage,
   openFileDialog,
-  loadSettings,
-  saveSettings,
-  getRecentFiles,
-  addRecentFile,
-  addRecentUrl,
-  removeRecentFile,
-  removeRecentItem,
-  clearRecentFiles,
-  clearMissingRecentFiles,
-  fileExists,
-  recentItemExists,
-  formatOpenedAt,
   copyText,
   showInFolder,
-  DEFAULT_SETTINGS
+  isDarkColors,
+  isMacOS,
+  resolveDroppedFilePath,
+  loadSettings: defaultStorage.loadSettings,
+  saveSettings: defaultStorage.saveSettings,
+  getRecentFiles: defaultStorage.getRecentFiles,
+  addRecentFile: defaultStorage.addRecentFile,
+  addRecentUrl: defaultStorage.addRecentUrl,
+  removeRecentItem: defaultStorage.removeRecentItem,
+  clearRecentFiles: defaultStorage.clearRecentFiles,
+  clearMissingRecentFiles: defaultStorage.clearMissingRecentFiles
 };
