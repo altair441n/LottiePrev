@@ -2,6 +2,7 @@ let services;
 const ui = window.LottiePrevUI;
 
 const MAX_FALLBACK_DROP_BYTES = 20 * 1024 * 1024;
+const PRESET_BG_COLORS = ['transparent', '#FFFFFF', '#000000', '#808080', '#E3352F', '#3CC172', '#3490DC'];
 
 let darkMode = null;
 let lottieAnimation = null;
@@ -15,6 +16,7 @@ let loadSeq = 0;
 let animationUserInteracted = false;
 let isDraggingSlider = false;
 let sliderWasPlaying = false;
+let isDraggingSpeed = false;
 let currentSource = { type: null, path: null, url: null, name: null };
 
 let currentSettings = {
@@ -46,12 +48,13 @@ const loadUrlBtn = document.getElementById('loadUrlBtn');
 const cancelUrlBtn = document.getElementById('cancelUrlBtn');
 const speedRange = document.getElementById('speedRange');
 const speedValue = document.getElementById('speedValue');
+const speedResetMark = document.getElementById('speedResetMark');
 const loopToggle = document.getElementById('loopToggle');
 const autoplayToggle = document.getElementById('autoplayToggle');
 const bgColorPicker = document.getElementById('bgColorPicker');
 const playPauseBtn = document.getElementById('playPauseBtn');
 const stopBtn = document.getElementById('stopBtn');
-const shortcutHint = document.getElementById('shortcutHint');
+const shortcutBar = document.getElementById('shortcutBar');
 
 function isJsonPath(nameOrPath) {
   return typeof nameOrPath === 'string' && /\.json$/i.test(nameOrPath);
@@ -81,16 +84,31 @@ function cloneForLottie(data) {
 }
 
 function updateShortcutHint() {
-  if (!shortcutHint) return;
-  const jumpMod = isMacPlatform() ? 'Cmd' : 'Ctrl';
-  shortcutHint.setAttribute(
-    'data-tip',
-    [
-      '空格 播放/暂停',
-      '← / → 逐帧',
-      `${jumpMod} + ← / → 首末帧`
-    ].join('\n')
-  );
+  if (!shortcutBar) return;
+  const mod = isMacPlatform() ? '⌘' : 'Ctrl+';
+  const hints = [
+    ['Space', '播放/暂停'],
+    ['← / →', '逐帧'],
+    [`${mod}← / →`, '首末帧'],
+    ['[ / ]', '调速'],
+    ['L', '循环'],
+    ['B', '背景'],
+    [`${mod}O`, '打开'],
+    [`${mod}U`, '网络']
+  ];
+  const nodes = hints.map(([keyText, labelText]) => {
+    const item = document.createElement('span');
+    item.className = 'shortcut-item';
+    const keyEl = document.createElement('span');
+    keyEl.className = 'shortcut-key';
+    keyEl.textContent = keyText;
+    const labelEl = document.createElement('span');
+    labelEl.textContent = labelText;
+    item.appendChild(keyEl);
+    item.appendChild(labelEl);
+    return item;
+  });
+  shortcutBar.replaceChildren(...nodes);
 }
 
 const TIP_DELAY = 500;
@@ -133,8 +151,13 @@ function placeTip(host) {
 
 function bindAppTips() {
   document.addEventListener('mousemove', (event) => {
-    const node = event.target && event.target.closest ? event.target.closest('[data-tip]') : null;
-    const host = node && node.getAttribute('data-tip') ? node : null;
+    let host = null;
+    if (event.target === speedRange && !isDraggingSpeed && isPointerOnSpeedResetMark(event.clientX)) {
+      host = speedResetMark;
+    } else {
+      const node = event.target && event.target.closest ? event.target.closest('[data-tip]') : null;
+      host = node && node.getAttribute('data-tip') ? node : null;
+    }
     if (host === tipTarget) return;
     clearTimeout(tipTimer);
     tipTimer = 0;
@@ -317,11 +340,36 @@ function setupEventListeners() {
   playPauseBtn.addEventListener('click', togglePlayPause);
   stopBtn.addEventListener('click', stopAnimation);
 
+  speedRange.addEventListener('pointerdown', (e) => {
+    if (isPointerOnSpeedResetMark(e.clientX)) {
+      e.preventDefault();
+      resetSpeedToDefault();
+      return;
+    }
+    isDraggingSpeed = true;
+    if (speedResetMark) speedResetMark.classList.remove('is-hover');
+  });
+  window.addEventListener('pointerup', () => {
+    isDraggingSpeed = false;
+  });
+  window.addEventListener('pointercancel', () => {
+    isDraggingSpeed = false;
+  });
+  speedRange.addEventListener('mousemove', (e) => {
+    if (!speedResetMark) return;
+    speedResetMark.classList.toggle('is-hover', !isDraggingSpeed && isPointerOnSpeedResetMark(e.clientX));
+  });
+  speedRange.addEventListener('mouseleave', () => {
+    if (speedResetMark) speedResetMark.classList.remove('is-hover');
+  });
   speedRange.addEventListener('input', updateSpeed);
   speedRange.addEventListener('change', () => {
     updateSpeed();
     persistSettings();
   });
+  if (speedResetMark) {
+    speedResetMark.addEventListener('click', resetSpeedToDefault);
+  }
   loopToggle.addEventListener('change', updateLoop);
   autoplayToggle.addEventListener('change', updateAutoplay);
   if (bgColorPicker) {
@@ -376,6 +424,10 @@ function hideRecentPage() {
 }
 
 function handleKeyboardShortcut(e) {
+  if (e.code === 'Tab' || e.key === 'Tab') {
+    e.preventDefault();
+    return;
+  }
   if (recentPage && !recentPage.hidden) {
     if (e.code === 'Escape') {
       e.preventDefault();
@@ -393,6 +445,18 @@ function handleKeyboardShortcut(e) {
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
   if (tag === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+
+  const hasPrimaryMod = (e.metaKey || e.ctrlKey) && !e.altKey;
+  if (hasPrimaryMod && !e.shiftKey && e.code === 'KeyO') {
+    e.preventDefault();
+    if (!isBusy) handleOpenFile();
+    return;
+  }
+  if (hasPrimaryMod && !e.shiftKey && e.code === 'KeyU') {
+    e.preventDefault();
+    if (!isBusy) showUrlInputModal();
+    return;
+  }
 
   if (e.code === 'Space') {
     e.preventDefault();
@@ -415,6 +479,30 @@ function handleKeyboardShortcut(e) {
     if (!lottieAnimation || isBusy) return;
     if (e.metaKey || e.ctrlKey) goToFrameEdge('end');
     else stepFrame(1);
+    return;
+  }
+
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+
+  if (e.code === 'BracketLeft') {
+    e.preventDefault();
+    adjustSpeedBy(-0.1);
+    return;
+  }
+  if (e.code === 'BracketRight') {
+    e.preventDefault();
+    adjustSpeedBy(0.1);
+    return;
+  }
+  if (e.code === 'KeyL') {
+    e.preventDefault();
+    loopToggle.checked = !loopToggle.checked;
+    updateLoop();
+    return;
+  }
+  if (e.code === 'KeyB') {
+    e.preventDefault();
+    cyclePresetBackgroundColor();
   }
 }
 
@@ -1060,8 +1148,8 @@ function togglePlayPause() {
   }
 }
 
-const PLAY_ICON = 'M5.5 5.5L18.5 12L5.5 18.5Z';
-const PAUSE_ICON = 'M5.5 5.5H10V18.5H5.5Z M14 5.5H18.5V18.5H14Z';
+const PLAY_ICON = 'M6.5 6.2c0-1.15 1.24-1.87 2.24-1.3l9.95 5.8c.98.57.98 2.03 0 2.6l-9.95 5.8c-1 .57-2.24-.15-2.24-1.3V6.2Z';
+const PAUSE_ICON = 'M7.5 5h1.5A1.5 1.5 0 0 1 10.5 6.5v11A1.5 1.5 0 0 1 9 19H7.5A1.5 1.5 0 0 1 6 17.5v-11A1.5 1.5 0 0 1 7.5 5ZM15 5h1.5A1.5 1.5 0 0 1 18 6.5v11A1.5 1.5 0 0 1 16.5 19H15a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 15 5Z';
 
 function updatePlayPauseButtonState() {
   const label = isPlaying ? '暂停' : '播放';
@@ -1083,12 +1171,54 @@ function stopAnimation() {
   updateFrameInfo();
 }
 
+function getSpeedTrackX(value) {
+  if (!speedRange) return 0;
+  const rect = speedRange.getBoundingClientRect();
+  const min = parseFloat(speedRange.min) || 0.1;
+  const max = parseFloat(speedRange.max) || 3;
+  const ratio = (value - min) / (max - min);
+  return rect.left + 7 + (rect.width - 14) * ratio;
+}
+
+function isPointerOnSpeedResetMark(clientX) {
+  if (!speedResetMark || speedResetMark.hidden || !speedRange) return false;
+  const markX = getSpeedTrackX(1);
+  const distToMark = Math.abs(clientX - markX);
+  if (distToMark > 7) return false;
+  const thumbX = getSpeedTrackX(currentSettings.speed);
+  const distToThumb = Math.abs(clientX - thumbX);
+  return distToMark < distToThumb;
+}
+
+function resetSpeedToDefault() {
+  speedRange.value = '1.0';
+  updateSpeed();
+  persistSettings();
+  hideTip();
+}
+
+function adjustSpeedBy(delta) {
+  const next = Math.min(3.0, Math.max(0.1, Math.round((currentSettings.speed + delta) * 10) / 10));
+  if (Math.abs(next - currentSettings.speed) < 0.001) return;
+  speedRange.value = next.toFixed(1);
+  updateSpeed();
+  persistSettings();
+}
+
+function updateSpeedResetMark(speed) {
+  if (!speedResetMark) return;
+  const isDefault = Math.abs(Number(speed) - 1) < 0.001;
+  speedResetMark.hidden = isDefault;
+  if (isDefault) speedResetMark.classList.remove('is-hover');
+}
+
 function updateSpeed() {
   const raw = parseFloat(speedRange.value);
   const speed = Number.isFinite(raw) ? Math.min(3.0, Math.max(0.1, Math.round(raw * 10) / 10)) : 1;
   speedRange.value = speed.toFixed(1);
   speedValue.textContent = `${speed.toFixed(1)}x`;
   currentSettings.speed = speed;
+  updateSpeedResetMark(speed);
   if (lottieAnimation) lottieAnimation.setSpeed(speed);
 }
 
@@ -1108,8 +1238,8 @@ function updateAutoplay() {
 function updateBackgroundColorFromPicker() {
   const newColor = bgColorPicker.value;
   currentSettings.backgroundColor = newColor;
-  updateContainerBackground();
   updateCustomColorButton(newColor);
+  updateContainerBackground();
   persistSettings();
 }
 
@@ -1118,9 +1248,35 @@ function setPresetBackgroundColor(color) {
   if (!isTransparentBg(color)) {
     bgColorPicker.value = color;
   }
-  updateContainerBackground();
   resetCustomColorButton();
+  updateContainerBackground();
   persistSettings();
+}
+
+function cyclePresetBackgroundColor() {
+  const bg = currentSettings.backgroundColor;
+  const current = isTransparentBg(bg) ? 'transparent' : String(bg).trim().toLowerCase();
+  const idx = PRESET_BG_COLORS.findIndex((c) => c.toLowerCase() === current);
+  const next = PRESET_BG_COLORS[(idx + 1) % PRESET_BG_COLORS.length];
+  setPresetBackgroundColor(next);
+}
+
+function updateActiveColorPreset() {
+  const bg = currentSettings.backgroundColor;
+  const customBtn = document.getElementById('customColorBtn');
+  const isCustomActive = !!(customBtn && !customBtn.classList.contains('custom-color'));
+  const target = isTransparentBg(bg) ? 'transparent' : String(bg).trim().toLowerCase();
+
+  document.querySelectorAll('.color-preset[data-color]').forEach((preset) => {
+    const presetColor = String(preset.getAttribute('data-color') || '').trim().toLowerCase();
+    const matched = !isCustomActive && presetColor === target;
+    preset.classList.toggle('is-active', matched);
+    preset.setAttribute('aria-pressed', matched ? 'true' : 'false');
+  });
+
+  if (customBtn) {
+    customBtn.classList.toggle('is-active', isCustomActive);
+  }
 }
 
 function updateCustomColorButton(color) {
@@ -1142,6 +1298,7 @@ function updateContainerBackground() {
     'empty-hint-light',
     shouldUseLightEmptyHint(currentSettings.backgroundColor)
   );
+  updateActiveColorPreset();
 }
 
 function resetCustomColorButton() {
@@ -1156,14 +1313,14 @@ function syncUIWithSettings() {
   autoplayToggle.checked = currentSettings.autoplay;
   speedRange.value = Number(currentSettings.speed).toFixed(1);
   speedValue.textContent = `${Number(currentSettings.speed).toFixed(1)}x`;
+  updateSpeedResetMark(currentSettings.speed);
 
   const bg = currentSettings.backgroundColor;
   if (isTransparentBg(bg)) {
     resetCustomColorButton();
   } else {
     bgColorPicker.value = bg;
-    const presets = ['#FFFFFF', '#000000', '#808080', '#E3352F', '#3CC172', '#3490DC'];
-    const isPreset = presets.some((c) => c.toLowerCase() === String(bg).toLowerCase());
+    const isPreset = PRESET_BG_COLORS.some((c) => c !== 'transparent' && c.toLowerCase() === String(bg).toLowerCase());
     if (isPreset) resetCustomColorButton();
     else updateCustomColorButton(bg);
   }

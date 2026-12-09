@@ -12,9 +12,6 @@
   <header class="app-header">
     <h1>Lottie 预览</h1>
     <div class="header-actions">
-      <button type="button" id="shortcutHint" class="hint-mark" aria-label="快捷键" data-tip="">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(0.65) translate(-12 -12)"><path fill="currentColor" d="M12 22C6.477 22 2 17.523 2 12S6.477 2 12 2s10 4.477 10 10-4.477 10-10 10zm0-2a8 8 0 1 0 0-16 8 8 0 0 0 0 16zm-1-5h2v2h-2v-2zm2-1.645V14h-2v-1.5a1 1 0 0 1 1-1 1.5 1.5 0 1 0-1.471-1.794l-1.962-.393A3.501 3.501 0 1 1 13 13.355z"></path></g></svg>
-      </button>
       <button id="recentBtn" class="btn">最近打开</button>
       <button id="openFileBtn" class="btn primary">打开文件</button>
       <button id="openUrlBtn" class="btn">网络加载</button>
@@ -35,15 +32,16 @@
   </div>
 
   <div class="main-content">
-    <div id="urlInputModal" class="modal">
+    <div id="urlInputModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="urlModalTitle">
       <div class="modal-content">
-        <h3>输入 Lottie URL</h3>
+        <h3 id="urlModalTitle">网络加载</h3>
+        <p class="modal-desc">输入 http / https 协议的 Lottie JSON 链接，按回车直接加载。</p>
         <div class="url-input-wrapper">
-          <input type="text" id="lottieUrlInput" placeholder="https://example.com/animation.json" class="url-input">
+          <input type="url" id="lottieUrlInput" placeholder="https://example.com/animation.json" class="url-input" autocomplete="off" spellcheck="false">
         </div>
         <div class="modal-buttons">
-          <button id="loadUrlBtn" class="btn primary">加载</button>
-          <button id="cancelUrlBtn" class="btn">取消</button>
+          <button type="button" id="cancelUrlBtn" class="btn">取消</button>
+          <button type="button" id="loadUrlBtn" class="btn primary">加载</button>
         </div>
       </div>
     </div>
@@ -54,7 +52,10 @@
         <div class="control-item speed-control">
           <label for="speedRange">速度</label>
           <div class="speed-slider-container">
-            <input type="range" id="speedRange" min="0.1" max="3" step="0.1" value="1">
+            <div class="speed-slider-track">
+              <input type="range" id="speedRange" min="0.1" max="3" step="0.1" value="1">
+              <button type="button" id="speedResetMark" class="speed-reset-mark" hidden data-tip="点击恢复 1.0x" aria-label="恢复默认速度 1.0x"></button>
+            </div>
             <span id="speedValue">1.0x</span>
           </div>
         </div>
@@ -114,10 +115,10 @@
       <div class="preview-footer">
         <div class="playback-controls">
           <button id="playPauseBtn" class="playback-tool" type="button" disabled data-tip="播放" aria-label="播放">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.5 5.5L18.5 12L5.5 18.5Z"></path></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.5 6.2c0-1.15 1.24-1.87 2.24-1.3l9.95 5.8c.98.57.98 2.03 0 2.6l-9.95 5.8c-1 .57-2.24-.15-2.24-1.3V6.2Z"></path></svg>
           </button>
           <button id="stopBtn" class="playback-tool is-stop" type="button" disabled data-tip="停止" aria-label="停止">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.5 5.5H18.5V18.5H5.5Z"></path></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7.9 5.5h8.2A2.4 2.4 0 0 1 18.5 7.9v8.2a2.4 2.4 0 0 1-2.4 2.4H7.9A2.4 2.4 0 0 1 5.5 16.1V7.9A2.4 2.4 0 0 1 7.9 5.5Z"></path></svg>
           </button>
         </div>
         <div class="progress-main">
@@ -130,6 +131,8 @@
       </div>
     </div>
   </div>
+
+  <footer id="shortcutBar" class="shortcut-bar" aria-label="快捷键"></footer>
 </div>
 
 <script src="script/lottie-min.js"></script>
