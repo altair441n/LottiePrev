@@ -9,6 +9,11 @@ if [[ ! -f "${ROOT}/plugin.json" || ! -d "${ROOT}/src" ]]; then
   exit 1
 fi
 
+if [[ -z "${DEST}" || "${DEST}" == "/" || "${DEST}" == "." || "${DEST}" == ".." ]]; then
+  echo "error: unsafe destination path: ${DEST}" >&2
+  exit 1
+fi
+
 rm -rf "${DEST}"
 mkdir -p "${DEST}"
 

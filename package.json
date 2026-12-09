@@ -1,0 +1,30 @@
+{
+  "name": "lottieprev",
+  "version": "1.0.3",
+  "description": "A lightweight Lottie JSON animation preview plugin for uTools",
+  "license": "MIT",
+  "author": "Altair",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/altair441n/LottiePrev.git"
+  },
+  "homepage": "https://github.com/altair441n/LottiePrev#readme",
+  "bugs": {
+    "url": "https://github.com/altair441n/LottiePrev/issues"
+  },
+  "keywords": [
+    "utools",
+    "utools-plugin",
+    "lottie",
+    "animation",
+    "json",
+    "preview"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "pack": "bash scripts/pack.sh"
+  }
+}

@@ -1,69 +1,75 @@
-# LottiePrev
+<p align="center">
+  <img src="./src/logo.png" alt="LottiePrev" width="96" height="96" />
+</p>
 
-简体中文 | [English](./README.en.md)
+<h1 align="center">LottiePrev</h1>
 
-轻量级 [uTools](https://www.u-tools.cn/) Lottie JSON 动画预览插件。无需打开浏览器或上传在线站点，在本地即可快速预览文件与网络链接，并支持逐帧检查、外部图片加载与最近打开管理。
+<p align="center">
+  简体中文 | <a href="./README.en.md">English</a>
+</p>
+
+轻量级 [uTools](https://www.u-tools.cn/) Lottie JSON 动画预览插件，支持本地文件、拖放与网络链接预览，提供逐帧控制、外部图片加载与本机最近打开管理。
 
 ## 功能概览
 
-- **多种加载方式**：支持「打开文件」、拖放本地 `.json` 到预览区，以及通过「网络加载」直接预览远程链接（支持 HTTP 重定向与 15 秒超时保护）。
-- **外部图片自动加载**：预览本地 Lottie 时自动加载同目录（如 `images/`）下的外部图片资源，离线预览不缺图。
+- **多种加载方式**：支持「打开文件」、拖放本地 `.json` 到预览区以及「网络加载」预览 `http` / `https` 链接（支持重定向与超时保护）。
+- **外部图片自动加载**：预览本地 Lottie 时自动加载同目录及子目录（如 `images/`）下的外部图片资源，离线预览保持完整画面。
 - **动画控制与快捷键**：
   - 支持播放 / 暂停、停止、循环播放、自动播放与倍速调节（`0.1x` – `3.0x`）。
-  - 底部进度条支持自由拖动，上方实时显示当前帧 / 总帧数与播放时间。
+  - 底部进度条支持自由拖动，上方实时显示当前帧 / 末帧与播放时间。
   - 快捷键：`Space` 播放/暂停，`←` / `→` 逐帧切换，`Cmd/Ctrl + ← / →` 跳转首末帧。
-- **背景与深色模式**：提供透明棋盘格、常用纯色预设及自定义背景颜色，界面随系统自动切换浅色 / 深色主题。
-- **文件信息与最近打开**：侧栏展示文件名、尺寸、帧率、总帧数、时长、图层数、素材数与 Lottie 版本；「最近打开」支持重新打开历史条目、「清除失效」与「清空」，记录保存在本机插件目录，不同步云端。
+- **背景与深色模式**：提供透明棋盘格、常用纯色预设及自定义背景颜色，界面随 uTools 与系统主题自动切换浅色 / 深色模式。
+- **文件信息与最近打开**：侧栏展示文件名、尺寸、帧率、总帧数、时长、图层数、素材数与 Lottie 版本，支持打开所在目录与复制路径/链接；「最近打开」支持重新打开历史条目、「清除失效」与「清空」，记录保存在插件本机目录。
 
 ## 快捷触发方式
 
-| 触发词 / 选中内容 | 说明 |
-| --- | --- |
-| `LottiePrev` / `Lottie 预览` | 打开插件主界面 |
-| 选中本地 `.json` 文件 | 直接加载并预览该 Lottie 文件 |
-| 匹配 `http(s)://...json` 链接（兼容 query / hash） | 直接请求并预览远程 Lottie 动画 |
+| 触发词 / 选中内容 | 对应功能 | 执行方式 |
+| --- | --- | --- |
+| `LottiePrev` / `Lottie 预览` | 打开插件主界面 | 打开窗口 |
+| 选中本地 `.json` 文件 | 本地 Lottie 预览 | 打开窗口并加载该文件 |
+| 匹配 `http(s)://...json` 链接（支持 query / hash） | 网络 Lottie 预览 | 打开窗口并请求该链接 |
+
+## 安装与环境要求
+
+在 uTools 插件应用市场搜索 `LottiePrev` 安装即可使用。
+
+运行依赖：
+
+- [uTools](https://www.u-tools.cn/)（推荐 8.0 及以上）
 
 ## 本地开发与打包
 
-本项目无额外 npm 依赖，可直接在 uTools 开发者工具中调试。
+本地开发与运行单元测试需要 Node.js 18+。
 
-### 1. 在 uTools 中调试
+### 1. 克隆仓库并运行测试
+
+```bash
+git clone https://github.com/altair441n/LottiePrev.git
+cd LottiePrev
+npm test
+```
+
+### 2. 在 uTools 中调试
 
 1. 在 uTools 中打开 **uTools 开发者工具**。
 2. 新建或导入项目，选择仓库根目录下的 `plugin.json`。
-3. 点击「接入开发」即可启动调试。
+3. 点击「接入开发」启动调试。
 
-### 2. 生成打包目录
+### 3. 生成打包目录
 
-uTools 发布目录不能包含 `.git/` 与说明文档，执行以下命令即可生成干净的打包目录：
+uTools 发布目录仅包含插件运行时文件（排除 `.git/` 与测试文件），执行以下命令生成干净的打包目录：
 
 ```bash
 # 默认输出到 ./dist/LottiePrev，也可通过参数指定目标路径
-bash scripts/pack.sh
+npm run pack
 # 示例：bash scripts/pack.sh ~/Downloads/LottiePrev
 ```
 
 在 uTools 开发者工具中选择生成的目录即可打包发布。
 
-## 目录结构
+## 鸣谢
 
-```text
-LottiePrev/
-├── plugin.json             # uTools 插件配置与触发入口
-├── scripts/
-│   └── pack.sh             # 生成干净的 uTools 打包目录
-└── src/
-    ├── index.html          # 插件主界面
-    ├── preload.js          # Node 侧桥接入口
-    ├── logo.png            # 插件图标
-    ├── style/
-    │   └── style.css       # 样式与深色模式主题
-    └── script/
-        ├── lottie-min.js   # lottie-web 运行时（v5.9.6）
-        ├── lottie.js       # 文件与网络加载、外部图片解析
-        ├── main.js         # 播放控制、快捷键与界面交互
-        └── utils.js        # 本机配置持久化与最近打开管理
-```
+- [lottie-web](https://github.com/airbnb/lottie-web)
 
 ## License
 
