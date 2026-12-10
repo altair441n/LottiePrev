@@ -16,6 +16,7 @@ test('preload exposes frozen services, enforces path authorization, and buffers 
   let enterCb = null;
   let outCb = null;
   let shownInFolder = null;
+  let blurredSubInput = false;
 
   const prevWindow = global.window;
   const prevUtools = global.utools;
@@ -28,6 +29,7 @@ test('preload exposes frozen services, enforces path authorization, and buffers 
     copyText: () => {},
     isDarkColors: () => true,
     isMacOS: () => true,
+    subInputBlur: () => { blurredSubInput = true; },
     onPluginEnter: (cb) => { enterCb = cb; },
     onPluginOut: (cb) => { outCb = cb; }
   };
@@ -60,6 +62,8 @@ test('preload exposes frozen services, enforces path authorization, and buffers 
     assert.equal(loaded.success, true);
     assert.equal(services.showInFolder(picked), true);
     assert.equal(shownInFolder, allowedJson);
+    assert.equal(services.subInputBlur(), true);
+    assert.equal(blurredSubInput, true);
 
     // onPluginEnter 提前触发时先缓冲并自动授权
     const enterFile = path.join(tmpDir, 'entered.json');

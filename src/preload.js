@@ -149,6 +149,14 @@ function onPluginOut(callback) {
   pluginOutHandler = typeof callback === 'function' ? callback : null;
 }
 
+function subInputBlur() {
+  if (typeof utools !== 'undefined' && typeof utools.subInputBlur === 'function') {
+    utools.subInputBlur();
+    return true;
+  }
+  return false;
+}
+
 window.services = Object.freeze({
   openFileDialog,
   loadLottieFile: loadAuthorizedLottieFile,
@@ -165,6 +173,7 @@ window.services = Object.freeze({
   showInFolder,
   isDarkColors: utils.isDarkColors,
   isMacOS: utils.isMacOS,
+  subInputBlur,
   onPluginEnter,
   onPluginOut
 });

@@ -324,12 +324,9 @@ function setupEventListeners() {
   });
 
   lottieUrlInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && urlInputModal.classList.contains('active')) {
+    if (e.key === 'Enter' && isUrlModalOpen()) {
       e.preventDefault();
       handleLoadUrl();
-    } else if (e.key === 'Escape' && urlInputModal.classList.contains('active')) {
-      e.preventDefault();
-      hideUrlInputModal();
     }
   });
 
@@ -409,14 +406,84 @@ function setupEventListeners() {
     recentBackBtn.addEventListener('click', hideRecentPage);
   }
 
+  let escConsumed = false;
+
+  const stopKeyEvent = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  };
+
+  const consumeEscapeEvent = (e) => {
+    escConsumed = true;
+    stopKeyEvent(e);
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (!isEscapeKey(e)) return;
+    if (escConsumed) {
+      if (e.repeat) {
+        stopKeyEvent(e);
+        return;
+      }
+      escConsumed = false;
+    }
+    if (isRecentPageOpen()) {
+      consumeEscapeEvent(e);
+      hideRecentPage();
+      return;
+    }
+    if (isUrlModalOpen()) {
+      consumeEscapeEvent(e);
+      if (!isBusy) hideUrlInputModal();
+    }
+  }, true);
+
+  window.addEventListener('keyup', (e) => {
+    if (!escConsumed || !isEscapeKey(e)) return;
+    escConsumed = false;
+    stopKeyEvent(e);
+  }, true);
+
+  window.addEventListener('blur', () => {
+    escConsumed = false;
+  });
+
   document.addEventListener('keydown', handleKeyboardShortcut);
+}
+
+function isEscapeKey(e) {
+  return e.key === 'Escape' || e.code === 'Escape' || e.keyCode === 27;
+}
+
+function isRecentPageOpen() {
+  return !!(recentPage && !recentPage.hidden);
+}
+
+function isUrlModalOpen() {
+  return !!(urlInputModal && urlInputModal.classList.contains('active'));
+}
+
+function focusOverlay(el) {
+  if (services && typeof services.subInputBlur === 'function') {
+    services.subInputBlur();
+  }
+  if (el) {
+    if (!el.hasAttribute('tabindex')) {
+      el.setAttribute('tabindex', '-1');
+    }
+    el.focus({ preventScroll: true });
+  }
 }
 
 function showRecentPage() {
   if (isBusy) return;
   hideUrlInputModal();
   renderRecentFiles();
-  if (recentPage) recentPage.hidden = false;
+  if (recentPage) {
+    recentPage.hidden = false;
+    focusOverlay(recentPage);
+  }
 }
 
 function hideRecentPage() {
@@ -428,18 +495,7 @@ function handleKeyboardShortcut(e) {
     e.preventDefault();
     return;
   }
-  if (recentPage && !recentPage.hidden) {
-    if (e.code === 'Escape') {
-      e.preventDefault();
-      hideRecentPage();
-    }
-    return;
-  }
-  if (urlInputModal.classList.contains('active')) {
-    if (e.code === 'Escape' && !isBusy) {
-      e.preventDefault();
-      hideUrlInputModal();
-    }
+  if (isRecentPageOpen() || isUrlModalOpen()) {
     return;
   }
   const tag = (e.target && e.target.tagName) || '';
@@ -753,6 +809,9 @@ function handleOpenFile() {
 function showUrlInputModal() {
   if (isBusy) return;
   urlInputModal.classList.add('active');
+  if (services && typeof services.subInputBlur === 'function') {
+    services.subInputBlur();
+  }
   lottieUrlInput.focus();
 }
 

@@ -945,8 +945,8 @@ input[type="range"]:disabled::-webkit-slider-thumb {
 .shortcut-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 5px 14px;
+  gap: 16px;
+  padding: 6px 14px;
   background-color: var(--surface);
   border-top: 1px solid var(--border);
   font-size: 11px;
@@ -982,6 +982,10 @@ input[type="range"]:disabled::-webkit-slider-thumb {
   flex-direction: column;
   overflow: hidden;
   background-color: var(--bg);
+}
+
+.sub-page:focus {
+  outline: none;
 }
 
 .sub-page[hidden] {
@@ -1197,6 +1201,10 @@ input[type="range"]:disabled::-webkit-slider-thumb {
   padding: 18px 20px;
   box-shadow: var(--shadow-md);
   width: min(440px, 100%);
+}
+
+.modal-content:focus {
+  outline: none;
 }
 
 .modal-content h3 {
