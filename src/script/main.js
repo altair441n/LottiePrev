@@ -607,6 +607,7 @@ function handleSliderPointerUp() {
       isPlaying = false;
       updatePlayPauseButtonState();
     } else {
+      hasCompleted = false;
       lottieAnimation.play();
       isPlaying = true;
       updatePlayPauseButtonState();
@@ -1073,7 +1074,14 @@ function createLottieAnimation(seq, shouldAutoplay = null) {
 
     anim.addEventListener('complete', () => {
       try {
-        if (anim !== lottieAnimation || currentSettings.loop) return;
+        if (anim !== lottieAnimation) return;
+        if (currentSettings.loop && isPlaying && getLastFrameIndex() > 0) {
+          applyAnimationLoop(anim, true);
+          hasCompleted = false;
+          anim.goToAndPlay(0, true);
+          updatePlayPauseButtonState();
+          return;
+        }
         isPlaying = false;
         hasCompleted = true;
         updatePlayPauseButtonState();
@@ -1222,12 +1230,20 @@ function updateSpeed() {
   if (lottieAnimation) lottieAnimation.setSpeed(speed);
 }
 
+function applyAnimationLoop(anim, loop) {
+  if (!anim) return;
+  const enabled = !!loop;
+  if (typeof anim.setLoop === 'function') {
+    anim.setLoop(enabled);
+  }
+  anim.loop = enabled;
+}
+
 function updateLoop() {
   const loop = loopToggle.checked;
   currentSettings.loop = loop;
   persistSettings();
-  if (!lottieAnimation) return;
-  lottieAnimation.setLoop(loop);
+  applyAnimationLoop(lottieAnimation, loop);
 }
 
 function updateAutoplay() {
