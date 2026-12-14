@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const net = require('node:net');
+const dns = require('node:dns');
 
 const MAX_LOCAL_JSON_BYTES = 20 * 1024 * 1024;
 const MAX_REMOTE_JSON_BYTES = 15 * 1024 * 1024;
@@ -82,22 +84,6 @@ function isInsideDir(targetPath, baseDir) {
   return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function getPluginTempDir() {
-  try {
-    if (typeof utools !== 'undefined' && typeof utools.getPluginTempPath === 'function') {
-      const dir = String(utools.getPluginTempPath() || '').trim();
-      if (dir) return path.resolve(dir);
-    }
-  } catch (e) {}
-  return null;
-}
-
-function isInPluginTempDir(targetPath) {
-  const pluginTemp = getPluginTempDir();
-  if (!pluginTemp) return false;
-  return isInsideDir(targetPath, pluginTemp);
-}
-
 /**
  * 校验并规范化本地 Lottie JSON 绝对路径：
  * 拒绝空路径、含 NUL、相对路径、含 .. 段、根目录及非 .json 后缀。
@@ -139,14 +125,10 @@ function createPathAuthorizer() {
       allowed.add(comparablePath(checked.path));
       return checked.path;
     },
-    isAuthorized(rawPath, options = {}) {
+    isAuthorized(rawPath) {
       const checked = normalizeLocalJsonPath(rawPath);
       if (!checked.ok) return false;
-      if (allowed.has(comparablePath(checked.path))) return true;
-      if (options.allowPluginTempDir !== false && isInPluginTempDir(checked.path)) {
-        return true;
-      }
-      return false;
+      return allowed.has(comparablePath(checked.path));
     },
     revoke(rawPath) {
       const checked = normalizeLocalJsonPath(rawPath);
@@ -230,7 +212,157 @@ function resolveContainedAssetPath(baseDir, assetU, assetP) {
   };
 }
 
-function validateHttpUrl(rawUrl) {
+function stripHostBrackets(hostname) {
+  return String(hostname || '').trim().replace(/^\[|\]$/g, '');
+}
+
+function isPrivateOrReservedIpv4(ip) {
+  const parts = String(ip || '').split('.');
+  if (parts.length !== 4) return true;
+  const nums = parts.map((part) => Number(part));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+
+  const [a, b, c] = nums;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24
+  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
+  return false;
+}
+
+function parseIpv6Hextets(rawIp) {
+  const withoutZone = stripHostBrackets(rawIp).split('%')[0].toLowerCase();
+  if (!withoutZone) return null;
+
+  let normalized = withoutZone;
+  const lastColon = normalized.lastIndexOf(':');
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes('.')) {
+    const ipv4Tail = normalized.slice(lastColon + 1);
+    if (net.isIP(ipv4Tail) !== 4) return null;
+    const octets = ipv4Tail.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const totalProvided = left.length + right.length;
+  if (halves.length === 1 && totalProvided !== 8) return null;
+  if (halves.length === 2 && totalProvided >= 8) return null;
+
+  const zeros = halves.length === 2 ? new Array(8 - totalProvided).fill('0') : [];
+  const parts = [...left, ...zeros, ...right];
+  if (parts.length !== 8) return null;
+
+  const hextets = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    hextets.push(parseInt(part, 16));
+  }
+  return hextets;
+}
+
+function ipv4FromHextets(hi, lo) {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+function isPrivateOrReservedIpv6(ip) {
+  const h = parseIpv6Hextets(ip);
+  if (!h) return true;
+
+  const isAllZero = h.every((v) => v === 0);
+  if (isAllZero) return true; // ::
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 1) {
+    return true; // ::1 loopback
+  }
+  // ::ffff:0:0/96 IPv4-mapped
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return isPrivateOrReservedIpv4(ipv4FromHextets(h[6], h[7]));
+  }
+  // ::ffff:0:0:0/96 IPv4-translated
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateOrReservedIpv4(ipv4FromHextets(h[6], h[7]));
+  }
+  // ::/96 deprecated IPv4-compatible
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return true;
+  }
+  // 64:ff9b::/96 & 64:ff9b:1::/48 NAT64
+  if (h[0] === 0x0064 && h[1] === 0xff9b) {
+    if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      return isPrivateOrReservedIpv4(ipv4FromHextets(h[6], h[7]));
+    }
+    if (h[2] === 1) return true;
+  }
+  // 100::/64 discard-only
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+  // 2001:db8::/32 documentation & 2001::/32 Teredo
+  if (h[0] === 0x2001 && (h[1] === 0x0db8 || h[1] === 0x0000)) return true;
+  // 2002::/16 6to4
+  if (h[0] === 0x2002) {
+    return isPrivateOrReservedIpv4(ipv4FromHextets(h[1], h[2]));
+  }
+  // fc00::/7 unique local address
+  if ((h[0] & 0xfe00) === 0xfc00) return true;
+  // fe80::/10 link-local
+  if ((h[0] & 0xffc0) === 0xfe80) return true;
+  // fec0::/10 deprecated site-local
+  if ((h[0] & 0xffc0) === 0xfec0) return true;
+  // ff00::/8 multicast
+  if ((h[0] & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+function isPrivateOrReservedIp(rawIp) {
+  const cleaned = stripHostBrackets(rawIp).split('%')[0];
+  const family = net.isIP(cleaned);
+  if (family === 4) return isPrivateOrReservedIpv4(cleaned);
+  if (family === 6) return isPrivateOrReservedIpv6(cleaned);
+  return false;
+}
+
+function isBlockedHostname(rawHostname) {
+  const host = stripHostBrackets(rawHostname).toLowerCase().replace(/\.+$/, '');
+  if (!host) return true;
+
+  const ipCandidate = host.split('%')[0];
+  const ipFamily = net.isIP(ipCandidate);
+  if (ipFamily === 4) return isPrivateOrReservedIpv4(ipCandidate);
+  if (ipFamily === 6) return isPrivateOrReservedIpv6(ipCandidate);
+
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa') ||
+    host.endsWith('.lan')
+  ) {
+    return true;
+  }
+
+  // 无点号的单段主机名通常指向本机或内网服务（如 intranet、metadata）
+  if (!host.includes('.')) {
+    return true;
+  }
+
+  return false;
+}
+
+function validateHttpUrl(rawUrl, options = {}) {
   if (typeof rawUrl !== 'string') {
     return { ok: false, message: 'URL 无效' };
   }
@@ -252,8 +384,70 @@ function validateHttpUrl(rawUrl) {
   if (!parsed.hostname) {
     return { ok: false, message: 'URL 缺少有效主机名' };
   }
+  if (options.allowPrivateNetwork !== true && isBlockedHostname(parsed.hostname)) {
+    return { ok: false, code: 'BLOCKED_HOST', message: '不允许访问本机或内网地址' };
+  }
 
   return { ok: true, url: parsed.href, parsed };
+}
+
+async function resolveAndValidatePublicHost(rawHostname, options = {}) {
+  const host = stripHostBrackets(rawHostname).toLowerCase();
+  if (!host) {
+    return { ok: false, code: 'INVALID_URL', message: 'URL 缺少有效主机名' };
+  }
+
+  if (options.allowPrivateNetwork === true) {
+    const ipFamily = net.isIP(host);
+    if (ipFamily) {
+      return { ok: true, address: host, family: ipFamily };
+    }
+    return { ok: true, hostname: host };
+  }
+
+  if (isBlockedHostname(host)) {
+    return { ok: false, code: 'BLOCKED_HOST', message: '不允许访问本机或内网地址' };
+  }
+
+  const ipFamily = net.isIP(host);
+  if (ipFamily) {
+    return { ok: true, address: host, family: ipFamily };
+  }
+
+  const lookup = typeof options.lookupImpl === 'function'
+    ? options.lookupImpl
+    : (h, opts) => dns.promises.lookup(h, opts);
+
+  let records;
+  try {
+    records = await lookup(host, { all: true, verbatim: true });
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'DNS_ERROR',
+      message: (error && error.message) || 'ENOTFOUND'
+    };
+  }
+
+  const list = Array.isArray(records) ? records : (records ? [records] : []);
+  if (!list.length) {
+    return { ok: false, code: 'DNS_ERROR', message: 'ENOTFOUND' };
+  }
+
+  for (const record of list) {
+    const addr = record && record.address;
+    if (!addr || isPrivateOrReservedIp(addr)) {
+      return { ok: false, code: 'BLOCKED_HOST', message: '不允许访问本机或内网地址' };
+    }
+  }
+
+  const first = list[0];
+  return {
+    ok: true,
+    address: first.address,
+    family: first.family || net.isIP(first.address) || 4,
+    addresses: list
+  };
 }
 
 function isUnsafeAssetScheme(value) {
@@ -306,12 +500,13 @@ module.exports = {
   isRootPath,
   comparablePath,
   isInsideDir,
-  getPluginTempDir,
-  isInPluginTempDir,
   normalizeLocalJsonPath,
   createPathAuthorizer,
   resolveContainedAssetPath,
+  isPrivateOrReservedIp,
+  isBlockedHostname,
   validateHttpUrl,
+  resolveAndValidatePublicHost,
   isUnsafeAssetScheme,
   stripLottieExpressions
 };

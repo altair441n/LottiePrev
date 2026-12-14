@@ -137,7 +137,8 @@ function createStorage(deps = {}) {
     return typeof localStorage !== 'undefined' ? localStorage : undefined;
   };
 
-  function storageGet(key, fallback) {
+  function storageGet(key, fallback, options = {}) {
+    const allowLocalStorage = options.allowLocalStorage !== false;
     const u = getUtools();
     try {
       if (u && u.dbStorage) {
@@ -145,6 +146,7 @@ function createStorage(deps = {}) {
         return value == null ? fallback : value;
       }
     } catch (e) {}
+    if (!allowLocalStorage) return fallback;
     const ls = getLocalStorage();
     try {
       if (ls) {
@@ -157,7 +159,8 @@ function createStorage(deps = {}) {
     return fallback;
   }
 
-  function storageSet(key, value) {
+  function storageSet(key, value, options = {}) {
+    const allowLocalStorage = options.allowLocalStorage !== false;
     const u = getUtools();
     try {
       if (u && u.dbStorage) {
@@ -165,6 +168,7 @@ function createStorage(deps = {}) {
         return true;
       }
     } catch (e) {}
+    if (!allowLocalStorage) return false;
     const ls = getLocalStorage();
     try {
       if (ls) {
@@ -316,14 +320,21 @@ function createStorage(deps = {}) {
     return payload;
   }
 
+  // 同步库可被渲染层写入，旧数据只迁移网络链接，本地文件路径不进入授权来源
+  function urlOnly(list) {
+    return (Array.isArray(list) ? list : []).filter(
+      (item) => item && typeof item === 'object' && (item.type === 'url' || (item.url && !item.path))
+    );
+  }
+
   function readLegacyRecents() {
     const deviceKey = deviceStorageKey(RECENTS_KEY);
-    let list = storageGet(deviceKey, null);
+    let list = storageGet(deviceKey, null, { allowLocalStorage: false });
     if (list == null) {
-      const legacy = storageGet(RECENTS_KEY, null);
+      const legacy = storageGet(RECENTS_KEY, null, { allowLocalStorage: false });
       list = Array.isArray(legacy) ? legacy : [];
     }
-    return Array.isArray(list) ? list : [];
+    return urlOnly(list);
   }
 
   function readRecentsFile(filePath) {
@@ -334,13 +345,13 @@ function createStorage(deps = {}) {
 
   function getRecentFilesFromDb() {
     const key = deviceStorageKey(RECENTS_KEY);
-    let list = storageGet(key, null);
+    let list = storageGet(key, null, { allowLocalStorage: false });
     if (list == null) {
-      const legacy = storageGet(RECENTS_KEY, []);
+      const legacy = storageGet(RECENTS_KEY, [], { allowLocalStorage: false });
       list = Array.isArray(legacy) ? legacy : [];
-      if (list.length) storageSet(key, list);
+      if (list.length) storageSet(key, list, { allowLocalStorage: false });
     }
-    return normalizeRecentList(list);
+    return normalizeRecentList(urlOnly(list));
   }
 
   function getRecentFiles() {
@@ -371,7 +382,7 @@ function createStorage(deps = {}) {
     const payload = normalizeRecentList(list);
     const filePath = recentsFilePath();
     if (!filePath) {
-      storageSet(deviceStorageKey(RECENTS_KEY), payload);
+      storageSet(deviceStorageKey(RECENTS_KEY), payload, { allowLocalStorage: false });
       return payload;
     }
     try {
@@ -518,10 +529,6 @@ function resolveDroppedFilePath(file) {
       if (typeof p === 'string' && p.trim()) return p.trim();
     }
   } catch (e) {}
-
-  if (typeof file.path === 'string' && file.path.trim()) {
-    return file.path.trim();
-  }
 
   return null;
 }

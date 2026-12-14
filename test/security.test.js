@@ -32,18 +32,26 @@ test('normalizeLocalJsonPath accepts valid absolute json paths and rejects unsaf
   }
 });
 
-test('createPathAuthorizer only permits explicitly authorized normalized paths', () => {
-  const auth = security.createPathAuthorizer();
-  assert.equal(auth.isAuthorized('/tmp/a.json'), false);
+test('createPathAuthorizer only permits explicitly authorized normalized paths and rejects plugin temp dir by default', () => {
+  const prevUtools = global.utools;
+  global.utools = { getPluginTempPath: () => '/tmp/utools-plugin-temp' };
+  try {
+    const auth = security.createPathAuthorizer();
+    assert.equal(auth.isAuthorized('/tmp/a.json'), false);
+    assert.equal(auth.isAuthorized('/tmp/utools-plugin-temp/unlisted.json'), false);
 
-  const authorized = auth.authorize('/tmp/a.json');
-  assert.equal(authorized, path.resolve('/tmp/a.json'));
-  assert.equal(auth.isAuthorized('/tmp/a.json'), true);
-  assert.equal(auth.isAuthorized('/tmp/b.json'), false);
+    const authorized = auth.authorize('/tmp/a.json');
+    assert.equal(authorized, path.resolve('/tmp/a.json'));
+    assert.equal(auth.isAuthorized('/tmp/a.json'), true);
+    assert.equal(auth.isAuthorized('/tmp/b.json'), false);
 
-  auth.revoke('/tmp/a.json');
-  assert.equal(auth.isAuthorized('/tmp/a.json'), false);
-  assert.equal(auth.authorize('relative.json'), null);
+    auth.revoke('/tmp/a.json');
+    assert.equal(auth.isAuthorized('/tmp/a.json'), false);
+    assert.equal(auth.authorize('relative.json'), null);
+  } finally {
+    if (prevUtools === undefined) delete global.utools;
+    else global.utools = prevUtools;
+  }
 });
 
 test('resolveContainedAssetPath allows sibling/subdir images and blocks traversal, symlinks, and bad extensions', () => {
@@ -79,9 +87,10 @@ test('resolveContainedAssetPath allows sibling/subdir images and blocks traversa
   }
 });
 
-test('validateHttpUrl allows only http/https with valid hostname', () => {
+test('validateHttpUrl allows public http/https and rejects unsafe schemes and loopback/private/link-local hosts', () => {
   assert.equal(security.validateHttpUrl('https://example.com/a.json').ok, true);
-  assert.equal(security.validateHttpUrl('http://127.0.0.1:8080/a.json?x=1').ok, true);
+  assert.equal(security.validateHttpUrl('https://1.1.1.1/a.json').ok, true);
+  assert.equal(security.validateHttpUrl('http://127.0.0.1:8080/a.json?x=1', { allowPrivateNetwork: true }).ok, true);
 
   for (const bad of [
     '',
@@ -90,10 +99,57 @@ test('validateHttpUrl allows only http/https with valid hostname', () => {
     'ftp://example.com/a.json',
     'javascript:alert(1)',
     'data:application/json,{}',
-    'https://example.com/a.json\r\nX-Inject: 1'
+    'https://example.com/a.json\r\nX-Inject: 1',
+    'http://127.0.0.1:8080/a.json',
+    'http://0.0.0.0/a.json',
+    'http://2130706433/a.json',
+    'http://0x7f000001/a.json',
+    'http://localhost/a.json',
+    'http://localhost./a.json',
+    'http://sub.localhost/a.json',
+    'http://printer.local/a.json',
+    'http://metadata.internal/a.json',
+    'http://intranet/a.json',
+    'http://10.0.0.1/a.json',
+    'http://100.64.0.1/a.json',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://172.16.0.1/a.json',
+    'http://192.168.1.1/a.json',
+    'http://[::1]/a.json',
+    'http://[::ffff:127.0.0.1]/a.json',
+    'http://[::ffff:169.254.169.254]/a.json',
+    'http://[fe80::1]/a.json',
+    'http://[fc00::1]/a.json',
+    'http://[fd12:3456::1]/a.json'
   ]) {
     assert.equal(security.validateHttpUrl(bad).ok, false, `expected rejected: ${bad}`);
   }
+});
+
+test('resolveAndValidatePublicHost rejects domains resolving to private/loopback/link-local IPs', async () => {
+  const okRes = await security.resolveAndValidatePublicHost('cdn.example.com', {
+    lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }]
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.address, '93.184.216.34');
+
+  for (const ip of ['127.0.0.1', '10.0.0.8', '172.16.5.4', '192.168.0.1', '169.254.169.254', '::1', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1']) {
+    const blocked = await security.resolveAndValidatePublicHost('rebind.example.com', {
+      lookupImpl: async () => [{ address: ip, family: ip.includes(':') ? 6 : 4 }]
+    });
+    assert.equal(blocked.ok, false, `expected DNS IP rejected: ${ip}`);
+    assert.equal(blocked.code, 'BLOCKED_HOST');
+  }
+
+  // 多条解析记录中只要有一条是私网 IP 即拒绝
+  const mixed = await security.resolveAndValidatePublicHost('mixed.example.com', {
+    lookupImpl: async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '169.254.169.254', family: 4 }
+    ]
+  });
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.code, 'BLOCKED_HOST');
 });
 
 test('resolveSafeImageMime whitelists image MIME types and rejects HTML/script', () => {

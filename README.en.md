@@ -8,16 +8,16 @@
   <a href="./README.md">简体中文</a> | English
 </p>
 
-A lightweight [uTools](https://www.u-tools.cn/) plugin for previewing Lottie JSON animations locally. Open local files, drag and drop, or preview remote `http`/`https` links with frame-by-frame controls, automatic external image loading, and local recent history.
+A lightweight [uTools](https://www.u-tools.cn/) plugin for previewing Lottie JSON animations. Open local files, drag and drop, or preview remote `http`/`https` links with frame-by-frame controls, automatic external image loading, and recent history.
 
 ## Features
 
 - **Flexible Loading**: Open local `.json` files via dialog or drag-and-drop, or load remote `http`/`https` URLs with redirect and timeout protection.
 - **External Image Assets**: Automatically resolves and embeds external image assets from sibling and nested directories (such as `images/`) for offline previews.
 - **Playback Controls & Shortcuts**:
-  - Play/pause, stop, loop, autoplay, and playback speed control (`0.1x` – `3.0x`).
+  - Play/pause, stop, loop, autoplay, playback speed control (`0.1x` – `3.0x`), and quick `1.0x` reset.
   - Interactive frame scrubber with live frame counter and elapsed/total time readout.
-  - Keyboard shortcuts: `Space` to play/pause, `←` / `→` to step frame by frame, and `Cmd/Ctrl + ← / →` to jump to the first or last frame.
+  - Keyboard shortcuts: `Space` play/pause, `←` / `→` step frame, `Cmd/Ctrl + ← / →` first/last frame, `[` / `]` speed, `L` loop, `B` background, `Cmd/Ctrl + O` open file, and `Cmd/Ctrl + U` load URL.
 - **Background & Dark Mode**: Transparent checkerboard, preset solid colors, and custom background color picker, with automatic light/dark theme syncing.
 - **File Metadata & Recent History**: Displays file name, dimensions, FPS, total frames, duration, layers, assets, and Lottie version, with quick actions to reveal in folder or copy path/URL. Keeps recent items locally per device with one-click cleanup for missing files.
 

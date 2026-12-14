@@ -90,3 +90,54 @@ test('ui formatting and extractLottieInfo handle edge cases cleanly', () => {
   assert.equal(badFrameInfo.durationSec, 0);
   assert.equal(badFrameInfo.fileName, 'demo.json');
 });
+
+test('resolveDroppedFilePath ignores file.path and recents storage ignores localStorage', () => {
+  const prevUtools = global.utools;
+  try {
+    delete global.utools;
+    assert.equal(utils.resolveDroppedFilePath({ path: '/tmp/forged.json' }), null);
+
+    const dropped = { path: '/tmp/forged.json' };
+    global.utools = {
+      getPathForFile: (file) => (file === dropped ? '/tmp/real.json' : '')
+    };
+    assert.equal(utils.resolveDroppedFilePath(dropped), '/tmp/real.json');
+    assert.equal(utils.resolveDroppedFilePath({ path: '/tmp/forged.json' }), null);
+  } finally {
+    if (prevUtools === undefined) delete global.utools;
+    else global.utools = prevUtools;
+  }
+
+  const fakeLocalStorage = {
+    getItem: () => JSON.stringify([{ type: 'file', path: '/tmp/poisoned.json', name: 'poisoned.json' }]),
+    setItem: () => {},
+    removeItem: () => {}
+  };
+  const store = utils.createStorage({ utools: undefined, localStorage: fakeLocalStorage });
+  assert.deepEqual(store.getRecentFiles(), []);
+});
+
+test('legacy recents migration keeps only url entries and never local file paths', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lottieprev-legacy-'));
+  try {
+    const legacy = [
+      { type: 'file', path: '/tmp/planted.json', name: 'planted.json' },
+      { type: 'url', url: 'https://example.com/a.json', name: 'a.json' }
+    ];
+    const fakeUtools = {
+      dbStorage: { getItem: () => legacy, setItem: () => {}, removeItem: () => {} }
+    };
+    const migrated = utils
+      .createStorage({ dataDir: path.join(root, 'data'), utools: fakeUtools, localStorage: undefined })
+      .getRecentFiles();
+    assert.equal(migrated.length, 1);
+    assert.equal(migrated[0].type, 'url');
+
+    const noDir = utils
+      .createStorage({ utools: fakeUtools, localStorage: undefined })
+      .getRecentFiles();
+    assert.deepEqual(noDir.map((i) => i.type), ['url']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

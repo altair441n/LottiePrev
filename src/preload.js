@@ -55,6 +55,25 @@ if (typeof utools !== 'undefined') {
   });
 }
 
+function authorizeTrustedDropEvent(event) {
+  if (!event || event.isTrusted !== true) return;
+  const rawTarget = event.target;
+  const targetEl = rawTarget && rawTarget.nodeType === 3 ? rawTarget.parentElement : rawTarget;
+  if (targetEl && typeof targetEl.closest === 'function' && !targetEl.closest('#lottieContainer')) {
+    return;
+  }
+  const files = event.dataTransfer && event.dataTransfer.files;
+  if (!files || !files.length) return;
+  const filePath = utils.resolveDroppedFilePath(files[0]);
+  if (filePath) {
+    authorizer.authorize(filePath);
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('drop', authorizeTrustedDropEvent, true);
+}
+
 seedAuthorizedRecents();
 
 function openFileDialog() {
@@ -84,18 +103,14 @@ function loadAuthorizedLottieFile(filePath) {
 }
 
 function loadDroppedLottieFile(file) {
-  if (Object.prototype.toString.call(file) !== '[object File]') {
+  if (!file || Object.prototype.toString.call(file) !== '[object File]') {
     return { success: false, code: 'INVALID_FILE', message: '无效的拖放文件' };
   }
   const filePath = utils.resolveDroppedFilePath(file);
   if (!filePath) {
     return { success: false, code: 'NO_LOCAL_PATH', message: '无法获取拖放文件的本地路径' };
   }
-  const authorized = authorizer.authorize(filePath);
-  if (!authorized) {
-    return { success: false, code: 'INVALID_PATH', message: '请选择有效的 Lottie JSON 文件' };
-  }
-  return loadAuthorizedLottieFile(authorized);
+  return loadAuthorizedLottieFile(filePath);
 }
 
 async function loadLottieFromUrl(url) {
@@ -121,7 +136,7 @@ async function loadLottieFromUrl(url) {
 }
 
 function getRecentFiles() {
-  const list = seedAuthorizedRecents();
+  const list = utils.getRecentFiles();
   return list.map((item) => ({
     ...item,
     exists: item.type === 'url' ? true : utils.fileExistsAsRegularFile(item.path)

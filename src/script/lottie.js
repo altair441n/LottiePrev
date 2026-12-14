@@ -13,6 +13,7 @@ const {
   normalizeLocalJsonPath,
   resolveContainedAssetPath,
   validateHttpUrl,
+  resolveAndValidatePublicHost,
   isUnsafeAssetScheme,
   stripLottieExpressions
 } = require('./security.js');
@@ -46,11 +47,18 @@ function cloneAnimationData(jsonData) {
   return JSON.parse(JSON.stringify(jsonData));
 }
 
-function sanitizeDirectAsset(asset, missing) {
+function sanitizeDirectAsset(asset, missing, options = {}) {
   if (!asset || typeof asset !== 'object' || asset.layers) return;
   const u = typeof asset.u === 'string' ? asset.u : '';
   const p = typeof asset.p === 'string' ? asset.p : '';
-  if (isUnsafeAssetScheme(u) || isUnsafeAssetScheme(p)) {
+  let unsafe = isUnsafeAssetScheme(u) || isUnsafeAssetScheme(p);
+  if (!unsafe && (/^https?:\/\//i.test(u.trim()) || /^https?:\/\//i.test(p.trim()))) {
+    const target = /^https?:\/\//i.test(p.trim()) ? p.trim() : `${u.trim()}${p.trim()}`;
+    if (!validateHttpUrl(target, options).ok) {
+      unsafe = true;
+    }
+  }
+  if (unsafe) {
     const label = `${u}${p}`.replace(/\\/g, '/');
     asset.u = '';
     asset.p = '';
@@ -76,7 +84,7 @@ function embedLocalImageAssets(jsonData, jsonFilePath, options = {}) {
 
   for (const asset of data.assets) {
     if (!needsExternalImage(asset)) {
-      sanitizeDirectAsset(asset, missing);
+      sanitizeDirectAsset(asset, missing, options);
       continue;
     }
 
@@ -193,9 +201,14 @@ async function requestBufferViaFetch(url, options = {}) {
     return { ok: false, aborted: true, message: '请求已取消' };
   }
 
-  const checked = validateHttpUrl(url);
+  const checked = validateHttpUrl(url, options);
   if (!checked.ok) {
-    return { ok: false, message: checked.message };
+    return { ok: false, code: checked.code, message: checked.message };
+  }
+
+  const hostCheck = await resolveAndValidatePublicHost(checked.parsed.hostname, options);
+  if (!hostCheck.ok && hostCheck.code === 'BLOCKED_HOST') {
+    return { ok: false, code: 'BLOCKED_HOST', message: hostCheck.message };
   }
 
   const localController = new AbortController();
@@ -215,20 +228,49 @@ async function requestBufferViaFetch(url, options = {}) {
     const response = await fetchImpl(checked.url, {
       method: 'GET',
       credentials: 'omit',
-      redirect: 'follow',
+      redirect: 'manual',
       signal: localController.signal
     });
 
+    const status = response.status || 0;
+    if (response.type === 'opaqueredirect' || [301, 302, 303, 307, 308].includes(status)) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        response.body.cancel().catch(() => {});
+      }
+      const location = response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('location')
+        : null;
+      if (location) {
+        try {
+          const nextUrl = new URL(location, checked.url).href;
+          const nextChecked = validateHttpUrl(nextUrl, options);
+          if (!nextChecked.ok) {
+            return {
+              ok: false,
+              code: nextChecked.code,
+              message: nextChecked.code === 'BLOCKED_HOST' ? nextChecked.message : '重定向地址协议不受支持'
+            };
+          }
+        } catch (e) {
+          return { ok: false, message: '重定向地址无效' };
+        }
+      }
+      return { ok: false, retryWithNode: true, message: '重定向由安全客户端处理' };
+    }
+
     const finalUrl = response.url || checked.url;
-    const checkedFinal = validateHttpUrl(finalUrl);
+    const checkedFinal = validateHttpUrl(finalUrl, options);
     if (!checkedFinal.ok) {
       if (response.body && typeof response.body.cancel === 'function') {
         response.body.cancel().catch(() => {});
       }
-      return { ok: false, message: '重定向地址协议不受支持' };
+      return {
+        ok: false,
+        code: checkedFinal.code,
+        message: checkedFinal.code === 'BLOCKED_HOST' ? checkedFinal.message : '重定向地址协议不受支持'
+      };
     }
 
-    const status = response.status || 0;
     if (status < 200 || status >= 300) {
       if (response.body && typeof response.body.cancel === 'function') {
         response.body.cancel().catch(() => {});
@@ -307,7 +349,7 @@ async function requestBufferViaFetch(url, options = {}) {
   }
 }
 
-function handleNodeResponse(response, currentUrl, maxBytes, req, finish) {
+function handleNodeResponse(response, currentUrl, maxBytes, req, finish, options = {}) {
   const status = response.statusCode || 0;
 
   if ([301, 302, 303, 307, 308].includes(status)) {
@@ -319,9 +361,13 @@ function handleNodeResponse(response, currentUrl, maxBytes, req, finish) {
     }
     try {
       const nextUrl = new URL(location, currentUrl).href;
-      const nextChecked = validateHttpUrl(nextUrl);
+      const nextChecked = validateHttpUrl(nextUrl, options);
       if (!nextChecked.ok) {
-        finish({ ok: false, message: '重定向地址协议不受支持' });
+        finish({
+          ok: false,
+          code: nextChecked.code,
+          message: nextChecked.code === 'BLOCKED_HOST' ? nextChecked.message : '重定向地址协议不受支持'
+        });
         return;
       }
       finish({ ok: false, redirect: nextChecked.url });
@@ -372,20 +418,51 @@ function handleNodeResponse(response, currentUrl, maxBytes, req, finish) {
   });
 }
 
-function requestBufferOnceNode(url, options = {}) {
+function createPinnedLookup(address, family) {
+  return (hostname, opts, cb) => {
+    let callback = cb;
+    let lookupOpts = opts;
+    if (typeof opts === 'function') {
+      callback = opts;
+      lookupOpts = {};
+    }
+    if (lookupOpts && lookupOpts.all) {
+      callback(null, [{ address, family }]);
+    } else {
+      callback(null, address, family);
+    }
+  };
+}
+
+async function requestBufferOnceNode(url, options = {}) {
   const maxBytes = options.maxBytes || MAX_REMOTE_JSON_BYTES;
   const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
   const signal = options.signal || null;
 
+  if (signal && signal.aborted) {
+    return { ok: false, aborted: true, message: '请求已取消' };
+  }
+
+  const checked = validateHttpUrl(url, options);
+  if (!checked.ok) {
+    return { ok: false, code: checked.code, message: checked.message };
+  }
+
+  const parsed = checked.parsed;
+  const proxy = getEnvProxyForUrl(parsed);
+  const hostCheck = await resolveAndValidatePublicHost(parsed.hostname, options);
+  if (signal && signal.aborted) {
+    return { ok: false, aborted: true, message: '请求已取消' };
+  }
+  if (!hostCheck.ok) {
+    if (hostCheck.code === 'BLOCKED_HOST' || !proxy) {
+      return { ok: false, code: hostCheck.code, message: hostCheck.message };
+    }
+  }
+
   return new Promise((resolve) => {
     if (signal && signal.aborted) {
       resolve({ ok: false, aborted: true, message: '请求已取消' });
-      return;
-    }
-
-    const checked = validateHttpUrl(url);
-    if (!checked.ok) {
-      resolve({ ok: false, message: checked.message });
       return;
     }
 
@@ -432,8 +509,6 @@ function requestBufferOnceNode(url, options = {}) {
       finish({ ok: false, message: 'timeout' });
     }, timeoutMs);
 
-    const parsed = checked.parsed;
-    const proxy = getEnvProxyForUrl(parsed);
     const baseHeaders = { 'User-Agent': USER_AGENT };
 
     if (proxy && parsed.protocol === 'https:') {
@@ -477,7 +552,7 @@ function requestBufferOnceNode(url, options = {}) {
             socket,
             agent: false
           },
-          (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish)
+          (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish, options)
         );
 
         activeReq.setTimeout(timeoutMs, () => {
@@ -513,14 +588,18 @@ function requestBufferOnceNode(url, options = {}) {
           path: checked.url,
           headers
         },
-        (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish)
+        (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish, options)
       );
     } else {
       const client = parsed.protocol === 'https:' ? https : http;
+      const reqOptions = { headers: baseHeaders };
+      if (hostCheck.ok && hostCheck.address && hostCheck.family) {
+        reqOptions.lookup = createPinnedLookup(hostCheck.address, hostCheck.family);
+      }
       activeReq = client.get(
         checked.url,
-        { headers: baseHeaders },
-        (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish)
+        reqOptions,
+        (response) => handleNodeResponse(response, checked.url, maxBytes, activeReq, finish, options)
       );
     }
 
@@ -586,7 +665,7 @@ async function embedRemoteImageAssets(jsonData, jsonUrl, options = {}) {
     }
 
     if (!needsExternalImage(asset)) {
-      sanitizeDirectAsset(asset, missing);
+      sanitizeDirectAsset(asset, missing, options);
       continue;
     }
 
@@ -616,7 +695,7 @@ async function embedRemoteImageAssets(jsonData, jsonUrl, options = {}) {
       continue;
     }
 
-    const checkedImageUrl = validateHttpUrl(imageUrl);
+    const checkedImageUrl = validateHttpUrl(imageUrl, options);
     if (!checkedImageUrl.ok) {
       asset.u = '';
       asset.p = '';
@@ -630,7 +709,9 @@ async function embedRemoteImageAssets(jsonData, jsonUrl, options = {}) {
       maxBytes: Math.min(maxImageBytes, Math.max(1, maxTotalBytes - totalEmbedded)),
       timeoutMs: perAssetTimeout,
       signal,
-      fetchImpl: options.fetchImpl
+      fetchImpl: options.fetchImpl,
+      lookupImpl: options.lookupImpl,
+      allowPrivateNetwork: options.allowPrivateNetwork
     });
 
     if (result.aborted) {
@@ -713,9 +794,9 @@ function loadLottieFile(filePath, options = {}) {
 }
 
 async function loadLottieFromUrl(url, options = {}) {
-  const checked = validateHttpUrl(url);
+  const checked = validateHttpUrl(url, options);
   if (!checked.ok) {
-    return { success: false, code: 'INVALID_URL', message: checked.message };
+    return { success: false, code: checked.code || 'INVALID_URL', message: checked.message };
   }
 
   const maxJsonBytes = options.maxJsonBytes || MAX_REMOTE_JSON_BYTES;
@@ -723,7 +804,9 @@ async function loadLottieFromUrl(url, options = {}) {
     maxBytes: maxJsonBytes,
     timeoutMs: options.timeoutMs || REQUEST_TIMEOUT_MS,
     signal: options.signal || null,
-    fetchImpl: options.fetchImpl
+    fetchImpl: options.fetchImpl,
+    lookupImpl: options.lookupImpl,
+    allowPrivateNetwork: options.allowPrivateNetwork
   });
 
   if (result.aborted) {
@@ -731,7 +814,7 @@ async function loadLottieFromUrl(url, options = {}) {
   }
 
   if (!result.ok) {
-    return { success: false, message: result.message || '网络请求失败' };
+    return { success: false, code: result.code, message: result.message || '网络请求失败' };
   }
 
   let jsonData;
