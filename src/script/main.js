@@ -324,6 +324,7 @@ function setupEventListeners() {
   });
 
   lottieUrlInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && isUrlModalOpen()) {
       e.preventDefault();
       handleLoadUrl();
@@ -420,7 +421,7 @@ function setupEventListeners() {
   };
 
   window.addEventListener('keydown', (e) => {
-    if (!isEscapeKey(e)) return;
+    if (e.isComposing || e.keyCode === 229 || !isEscapeKey(e)) return;
     if (escConsumed) {
       if (e.repeat) {
         stopKeyEvent(e);
